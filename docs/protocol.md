@@ -175,7 +175,7 @@
 | `20+fw_ver_len` | `name_len` | `name_utf8` | `u8[]` | AirDrop 显示名（如 `"ESP32-C5 AirDrop"`） |
 
 #### `0x04 GOODBYE`（上位机 → 桥接器，0 字节）
-- 无载荷，无需应答。**桥接器**收到后立刻关闭**会话**、中止任何活动**传输**、停止主动发现并拒绝后续入站 `/Ask` 与 `/Upload`。
+- 无载荷，无需应答。**桥接器**收到后立刻关闭**会话**、中止任何活动**传输**、停止主动发现并拒绝后续入站 `/Ask` 与 `/Upload`（HTTP 503）；底层 AWDL 同步与本机 mDNS 通告保持常驻，使**桥接器**对附近**苹果设备**持续可见且重连后秒级可用。
 
 #### `0x05 PING` / `0x06 PONG`（双向，4 字节）
 | 偏移 | 字节 | 字段 | 类型 | 说明 |
@@ -258,12 +258,16 @@
 
 ### 5.3 接收（`0x20 .. 0x24`）
 
-#### `0x20 RECV_BEGIN`（桥接器 → 上位机，16 字节）
+#### `0x20 RECV_BEGIN`（桥接器 → 上位机，24 字节）
 | 偏移 | 字节 | 字段 | 类型 | 说明 |
 | ---: | ---: | --- | --- | --- |
 | 0 | 6 | `peer_mac` | `u8[6]` | 发送方**苹果设备** MAC（由 TCP IPv6 EUI-64 还原；未知置全 0） |
-| 6 | 2 | `reserved` | `u16` | 置 `0` |
+| 6 | 2 | `expected_files` | `u16` | 从 `/Ask` 的 `Files` 提取的预计文件个数（未知或未经过 `/Ask` 时为 `0`） |
 | 8 | 8 | `content_length` | `u64` | HTTP `Content-Length`；chunked 传输未知总长时为 `0` |
+| 16 | 8 | `expected_size` | `u64` | 从 `/Ask` 的 `Files[].FileSize` 求和得到的预计原始文件总字节数（未知为 `0`） |
+
+- `/Ask` 解析为尽力提取：**桥接器**在 PSRAM 中临时缓冲有界大小的 `/Ask` 请求体并按 `bplist00` 偏移表只读提取文件数与总大小；若超出缓冲上限、格式异常或未提供，直接将 `expected_files` 与 `expected_size` 置 `0`，绝不阻塞或拒绝**接收**。
+- 当 `content_length == 0` 且 `expected_size > 0` 时，**上位机**可用 `expected_size` 展示参考总大小与进度（注意其为原始文件总长，与压缩后的**归档**流字节数可能存在压缩率差异，提交前进度应封顶至 99%）。
 
 #### `0x21 RECV_DATA`（桥接器 → 上位机，`1..max_payload` 字节）
 - 原始**归档**（dvzip/gzip + CPIO）字节流，严格保序。
@@ -306,12 +310,16 @@
 | 0 | 1 | `state` | `u8` | `1=WAKING`, `2=CONNECTING`, `3=WAITING_ACCEPT`, `4=TRANSFERRING`, `5=DONE`, `6=FAILED` |
 | 1 | 1 | `reason` | `u8` | 非终态与 `DONE` 为 `0 (OK)`；`FAILED` 时填 `Status` 错误码 |
 
-#### `0x32 SEND_CREDIT`（桥接器 → 上位机，8 字节）
+- `WAKING` 为按需触发的可选阶段：**桥接器**先尝试短时直连目标 TCP 端口（约 `1.5 s`），若端口已就绪则跳过 `WAKING` 直接进入 `CONNECTING`；仅当直连被拒或超时时才上报 `WAKING`、启动 BLE 匿名唤醒并轮询端口（最长 `30 s`），就绪后立即释放蓝牙控制器。
+
+#### `0x32 SEND_CREDIT`（桥接器 → 上位机，16 字节）
 | 偏移 | 字节 | 字段 | 类型 | 说明 |
 | ---: | ---: | --- | --- | --- |
 | 0 | 8 | `allow_offset` | `u64` | 累积允许发送到的文件字节偏移上限（单调不减，最大为 `file_size`） |
+| 8 | 8 | `consumed_bytes` | `u64` | **桥接器**实际已交给无线 TLS 发送的源文件净字节数（单调不减，最大为 `file_size`） |
 
-- 典型窗口参数：C5 持有 128 KiB PSRAM 流缓冲，进入 `TRANSFERRING` 后首授 `allow_offset = min(65536, file_size)`，后续每消费满 32 KiB 推送一次 `min(consumed + 65536, file_size)`，保持双块流水线零气泡吞吐，同时保证 USB OUT 端点永不阻塞控制帧。
+- 典型窗口参数：C5 持有 128 KiB PSRAM 流缓冲，进入 `TRANSFERRING` 后首授 `allow_offset = min(65536, file_size), consumed_bytes = 0`；后续每经无线 TLS 消费满 32 KiB 推送一次 `allow_offset = min(consumed + 65536, file_size), consumed_bytes = consumed`，保持双块流水线零气泡吞吐，同时保证 USB OUT 端点永不阻塞控制帧。
+- 当 `allow_offset` 已达 `file_size` 后，无线排空最后 64 KiB 缓冲期间仍继续按批次（以及全部写完无线 TLS 时）推送 `SEND_CREDIT(file_size, consumed_bytes)`，使**上位机**准确展示真实无线**发送**进度与实时速率。
 
 #### `0x33 SEND_DATA`（上位机 → 桥接器，`1..max_payload` 字节）
 - 严格按文件偏移顺序发送的源文件净字节；任意时刻已发总字节数不得超过最新收到的 `SEND_CREDIT.allow_offset`。
@@ -380,7 +388,7 @@ sequenceDiagram
     Note over B: 有活动会话且空闲则自动 200 OK；无会话或传输忙则 503
     B-->>A: HTTP 200 OK
     A->>B: POST /Upload (dvzip+CPIO 流)
-    B->>H: RECV_BEGIN(id=0x80000001, peer_mac, content_length)
+    B->>H: RECV_BEGIN(id=0x80000001, peer_mac, expected_files, content_length, expected_size)
 
     loop 流式转发 (USB IN 硬件 NAK 背压)
         B->>H: RECV_DATA(id=0x80000001, <=4096B)
@@ -409,8 +417,10 @@ sequenceDiagram
     H->>B: SEND_START(id=10, target_mac, port=0, file_size, filename)
     B-->>H: CMD_ACK(id=10, OK)
 
-    B-->>H: SEND_STATE(id=10, WAKING)
-    Note over B: BLE 匿名唤醒 + 等待接收端口就绪
+    opt 目标 TCP 端口未就绪（短时直连被拒或超时）
+        B-->>H: SEND_STATE(id=10, WAKING)
+        Note over B: BLE 匿名唤醒 + 轮询接收端口就绪后释放蓝牙
+    end
     B-->>H: SEND_STATE(id=10, CONNECTING)
     Note over B: TCP/TLS + /Discover
     B-->>H: SEND_STATE(id=10, WAITING_ACCEPT)
@@ -418,12 +428,12 @@ sequenceDiagram
     A-->>B: HTTP 200 OK (用户点击接受)
 
     B-->>H: SEND_STATE(id=10, TRANSFERRING)
-    B-->>H: SEND_CREDIT(id=10, allow_offset=65536)
+    B-->>H: SEND_CREDIT(id=10, allow_offset=65536, consumed_bytes=0)
 
     loop 直到发完 file_size (随时可穿插 PING 或 TRANSFER_ABORT)
         H->>B: SEND_DATA(id=10, <=4096B)
         B->>A: 流式打包 CPIO + DVZip -> POST /Upload
-        B-->>H: SEND_CREDIT(id=10, allow_offset=consumed+65536)
+        B-->>H: SEND_CREDIT(id=10, allow_offset=consumed+65536, consumed_bytes=consumed)
     end
 
     H->>B: SEND_END(id=10, total_bytes, crc32)
