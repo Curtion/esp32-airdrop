@@ -153,7 +153,7 @@ ESP32-C5 **桥接器**固件与 v1 二进制 USB 协议已经完成并通过实�
   - 使用 `ui.Render` 输出浅色与深色两套主题的关键状态离屏位图，用于视觉回归与排版人工核验。
 - **真实硬件端到端验收（零替换）**：
   - 在本机 Windows 实机编译完整二进制，直连 ESP32-C5 **桥接器**（`303A:1001`）与局域网 Mac mini 执行实机验收：双向含中文名多 MB 文件 CRC-32/SHA-256 核验、拖拽单文件投送、热插拔自动重连、点击“断开”释放 COM 口并用外部工具验证串口立即空闲后再免拔插秒连、收进托盘后台接收系统通知、开机自启注册表项核对以及独立诊断窗口实时观察 `STATS` 与 `DEBUG` 日志。
-- **仓库测试先例**：直接承袭本仓库已有测试体系——[tests/test_bridge_host.py](file:///d:/Code/Curtion/esp32-airdrop/tests/test_bridge_host.py) 在 OS 串口边界注入 `MemoryCdc` 的方法论、[tests/test_receive_archive.py](file:///d:/Code/Curtion/esp32-airdrop/tests/test_receive_archive.py) / `test_receive_session.py` / `test_send_host.py` 的归档与状态机边界用例，以及 [docs/testing-env.md](file:///d:/Code/Curtion/esp32-airdrop/docs/testing-env.md) 的实机验收基线。
+- **仓库测试先例**：直接承袭本仓库已有测试体系——[tests/test_bridge_host.py](../../tests/test_bridge_host.py) 在 OS 串口边界注入 `MemoryCdc` 的方法论、[tests/test_receive_archive.py](../../tests/test_receive_archive.py) / `test_receive_session.py` / `test_send_host.py` 的归档与状态机边界用例，以及 [docs/testing-env.md](../../docs/testing-env.md) 的实机验收基线。
 
 ## Out of Scope
 
@@ -166,6 +166,6 @@ ESP32-C5 **桥接器**固件与 v1 二进制 USB 协议已经完成并通过实�
 
 ## Further Notes
 
-- **领域文档与单一真源**：所有设计、后续拆分工单与实现代码须严格遵循 [GLOSSARY.md](file:///d:/Code/Curtion/esp32-airdrop/GLOSSARY.md) 术语词汇、[docs/protocol.md](file:///d:/Code/Curtion/esp32-airdrop/docs/protocol.md) 协议规范 v1 与 [docs/adr/](file:///d:/Code/Curtion/esp32-airdrop/docs/adr/)（含 ADR-0001 至 ADR-0006）。
+- **领域文档与单一真源**：所有设计、后续拆分工单与实现代码须严格遵循 [GLOSSARY.md](../../GLOSSARY.md) 术语词汇、[docs/protocol.md](../../docs/protocol.md) 协议规范 v1 与 [docs/adr/](../../docs/adr/)（含 ADR-0001 至 ADR-0006）。
 - **Windows 串口防复位关键约束**：ESP32-C5 原生 USB Serial/JTAG 对 DTR/RTS 信号敏感，Windows 纯 Go 串口实现必须在打开句柄配置串口参数时确保 `DTR=false, RTS=false` 零毛刺，避免每次探测或连接触发硬件复位。
-- **本机开发环境串口安全铁律**：按 [docs/testing-env.md](file:///d:/Code/Curtion/esp32-airdrop/docs/testing-env.md)，本机测试期间仅允许探测和打开 `VID=303A, PID=1001` 的**桥接器**端口，严禁触碰非目标外设串口（如 `COM3`）。
+- **本机开发环境串口安全铁律**：按 [docs/testing-env.md](../../docs/testing-env.md)，本机测试期间仅允许探测和打开 `VID=303A, PID=1001` 的**桥接器**端口，严禁触碰非目标外设串口（如 `COM3`）。
