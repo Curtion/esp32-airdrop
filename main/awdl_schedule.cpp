@@ -1,0 +1,110 @@
+#include "awdl_schedule.hpp"
+
+namespace bridge::awdl {
+namespace {
+
+bool fresh(int64_t now, int64_t stamp, int64_t age) {
+    return stamp > 0 && now >= stamp && now - stamp < age;
+}
+
+bool supported(uint8_t ch) {
+    return ch == 6 || ch == 44 || ch == 149;
+}
+
+}  // namespace
+
+Clock Timeline::at(int64_t now) const {
+    const auto tus = (now - origin_us) / tu_us;
+    return {static_cast<uint16_t>(64 - tus % 64), static_cast<uint16_t>(base_aw + tus / 16)};
+}
+
+size_t Timeline::slot(int64_t now) const {
+    return at(now).aw_counter / 4 % 16;
+}
+
+bool Timeline::multicast_slot(const Channels& advertised, int64_t now) const {
+    const auto i = slot(now);
+    if (!supported(advertised[i])) return false;
+    return i == 0 || i == 10 || (!supported(advertised[0]) && !supported(advertised[10]));
+}
+
+bool Timeline::can_send(const Channels& channels, int64_t now, uint8_t channel) const {
+    const size_t index = slot(now);
+    const int64_t phase = (now - origin_us) % eaw_us;
+    return channel != 0 && channels[index] == channel &&
+           (channels[(index + 15) % 16] == channel || phase >= guard_us) &&
+           (channels[(index + 1) % 16] == channel || phase < eaw_us - guard_us);
+}
+
+void Peer::observe(const Action& action, int64_t rx_us, int8_t signal) {
+    mac = action.source;
+    seen_us = rx_us;
+    rssi = signal;
+    mif |= action.kind == ActionKind::mif;
+    if (action.version) version = *action.version;
+    if (action.election && (action.election->v2 || !election || !election->v2)) {
+        election = action.election;
+    }
+    if (action.clock && action.clock->next_aw_tu <= 64) {
+        clock_us = rx_us;
+        clock.origin_us = rx_us - (64 - action.clock->next_aw_tu) * tu_us;
+        clock.base_aw = action.clock->aw_counter & 0xfffc;
+    }
+    if (action.channels) {
+        sequence_us = rx_us;
+        channels = *action.channels;
+    }
+}
+
+bool Peer::fresh_schedule(int64_t now) const {
+    return fresh(now, clock_us, 10 * cycle_us) && fresh(now, sequence_us, 10 * cycle_us);
+}
+
+const Peer* select_sync(const Mac& local, std::span<const Peer> peers, int64_t now) {
+    const Peer* best = nullptr;
+    uint32_t counter = 0, metric = local_metric, height = 0;
+    Mac address = local;
+    for (const auto& peer : peers) {
+        if (!fresh(now, peer.seen_us, peer_lifetime_us) || !peer.fresh_schedule(now) ||
+            !peer.election || !peer.mif || !peer.version.version || !peer.version.devclass) continue;
+        const auto& e = *peer.election;
+        if (e.master_addr == local || e.sync_addr == local || e.height >= 10 ||
+            e.master_addr == Mac{} || (e.master_addr[0] & 1)) continue;
+        if (e.master_counter != counter ? e.master_counter < counter :
+            e.master_metric != metric ? e.master_metric < metric :
+            e.height != height ? e.height > height : peer.mac <= address) continue;
+        best = &peer;
+        counter = e.master_counter;
+        metric = e.master_metric;
+        height = e.height;
+        address = peer.mac;
+    }
+    return best;
+}
+
+uint8_t discovery_channel(int64_t elapsed_us) {
+    constexpr std::array<uint8_t, 3> channels{44, 149, 6};
+    return channels[(elapsed_us / cycle_us) % channels.size()];
+}
+
+Channels local_channels(const Timeline& clock, const Peer* sync, const Peer* destination,
+                        int64_t now, bool fill_idle) {
+    const auto fallback = sync ? uint8_t{44} : discovery_channel(now - clock.origin_us);
+    Channels channels;
+    if (sync) channels = sync->channels;
+    else channels.fill(fallback);
+    if (destination && destination->fresh_schedule(now)) {
+        const size_t shift = (destination->clock.slot(now) + 16 - clock.slot(now)) % 16;
+        for (size_t i = 0; i < channels.size(); ++i) {
+            const auto ch = destination->channels[(i + shift) % 16];
+            if (supported(ch)) channels[i] = ch;
+        }
+    }
+    for (auto& ch : channels) {
+        if (ch == 0 && fill_idle) ch = fallback;
+        if (!supported(ch)) ch = 0;
+    }
+    return channels;
+}
+
+}  // namespace bridge::awdl

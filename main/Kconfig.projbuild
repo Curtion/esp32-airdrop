@@ -1,0 +1,41 @@
+menu "AirDrop bridge"
+
+    config BRIDGE_FIRMWARE_VERSION
+        string "Firmware version"
+        default "0.1.0"
+        help
+            UTF-8 firmware version advertised in HELLO_ACK (up to 32 bytes).
+
+    config BRIDGE_DISPLAY_NAME
+        string "AirDrop display name"
+        default "ESP32-C5 AirDrop"
+        help
+            UTF-8 display name advertised to the host and Apple devices (up to 64 bytes).
+
+    config BRIDGE_AES_GCM_ACCEL
+        bool "Accelerate TLS records with AES DMA and 8-bit GHASH"
+        depends on MBEDTLS_HARDWARE_AES && SOC_AES_SUPPORT_DMA
+        default y
+        help
+            Use the ESP32-C5 AES engine with a shared internal DMA buffer
+            and GHASH table. Disable to use the standard ESP-IDF AES paths.
+
+    config AWDL_FILL_IDLE_SLOTS
+        bool "Listen and advertise on channel 44 during idle AWDL slots"
+        default y
+
+    config AWDL_FORCE_MASTER
+        bool "Run the local AWDL clock as root"
+        default n
+        help
+            Keep the bridge on its local clock with its ordinary election rank.
+            Scan the normal discovery channels and schedule outgoing unicast
+            in the destination's advertised windows when available.
+
+    config AWDL_COUNTRY_CODE
+        string "Deployment country code (ISO 3166-1 alpha-2)"
+        default "CN"
+        help
+            The Wi-Fi driver applies this country's channel restrictions.
+
+endmenu

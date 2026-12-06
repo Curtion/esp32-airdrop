@@ -1,6 +1,8 @@
 # ESP32-C5 AirDrop 桥接器固件与协议验证脚手架规格
 
-Status: ready-for-agent
+Status: resolved
+
+2026-12-06 收尾，10 张工单均已关闭。两项实机验收因缺少测试条件未执行，分别记录在[工单 03（多同步树）](issues/03-awdl-tri-channel-engine-and-ipv6-netif.md)和[工单 09（原生休眠唤醒）](issues/09-ble-wake-fast-path-and-send-abort-recovery.md)。双向传输和整体验收结果见[工单 10](issues/10-aes-gcm-accel-unity-and-bidir-verification.md)。
 
 ## Problem Statement
 

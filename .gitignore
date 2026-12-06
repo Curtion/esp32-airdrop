@@ -17,6 +17,8 @@
 *.log
 
 # Build artifacts and directories
+bridge_airdrop_assets/
+bridge_private_key.der.S
 **/build/
 build/
 *.o
