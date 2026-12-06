@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.cpp" "frame.cpp" "session.cpp" "usb_transport.cpp" "business_log.cpp" "health.cpp"
+    SRCS "identity.cpp" "aes_accel.cpp" "main.cpp" "frame.cpp" "session.cpp" "usb_transport.cpp" "business_log.cpp" "health.cpp"
          "receive.cpp" "receive_protocol.cpp" "send.cpp" "send_client.cpp" "send_wire.cpp" "ble_wake.cpp"
          "awdl_wire.cpp" "awdl_schedule.cpp" "awdl_net.cpp" "awdl_radio.cpp"
          "tls.cpp" "http.cpp" "http_io.cpp" "airdrop_server.cpp" "mdns.cpp" "mdns_wire.cpp"
