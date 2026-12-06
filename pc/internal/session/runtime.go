@@ -42,8 +42,14 @@ type runtime struct {
 	rxWorkers       sync.WaitGroup
 	rateTime        time.Time
 	rateBytes       uint64
-	peerRequest     uint32
-	refreshDeadline <-chan time.Time
+	peerRequest      uint32
+	refreshTimer     *time.Timer
+	refreshDeadline  <-chan time.Time
+	baselinePeers    map[[6]byte]string
+	pendingNames     map[[6]byte]string
+	hadTrackedNames  bool
+	peerHighlightSeq uint64
+	refreshErrorSeq  uint64
 }
 
 type openResult struct {
@@ -114,11 +120,7 @@ func (c *Controller) Run(ctx context.Context) {
 		case forceNames := <-c.refresh:
 			r.refreshPeers(forceNames)
 		case <-r.refreshDeadline:
-			if r.peerRequest != 0 {
-				r.finishRefresh(refreshError(wire.StatusTimeout, ""))
-			} else {
-				r.finishRefresh("")
-			}
+			r.refreshTimeout()
 		case d := <-r.scan:
 			r.stopWork()
 			r.discovered(d)
@@ -170,7 +172,10 @@ func (r *runtime) release(graceful bool) {
 		}
 	}
 	r.peerRequest = 0
-	r.refreshDeadline = nil
+	r.stopRefreshTimer()
+	r.baselinePeers = nil
+	r.pendingNames = nil
+	r.hadTrackedNames = false
 	if r.l != nil {
 		r.mu.Lock()
 		r.previousLogs = r.logs.sequence
@@ -456,6 +461,7 @@ func (r *runtime) receive(e wire.Event) {
 			return
 		}
 		r.s.Peers = peers
+		r.observePeerList(peers)
 		if a := r.s.Active; a != nil {
 			for _, p := range peers {
 				if p.MAC == a.Peer.MAC && p.Name != "" {
@@ -494,7 +500,7 @@ func (r *runtime) receive(e wire.Event) {
 			return
 		}
 		if f.ID == r.peerRequest {
-			r.finishRefresh(refreshError(status, detail))
+			r.peerRefreshAck(status, detail)
 		}
 		r.sendAck(f.ID, status, detail)
 		r.levelAck(f.ID, status, detail)

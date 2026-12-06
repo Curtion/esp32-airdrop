@@ -78,6 +78,7 @@ func (r *runtime) beginReceive(f wire.Frame) {
 			break
 		}
 	}
+	r.clearPeerRefresh()
 	r.s.Active = &Transfer{ID: f.ID, Direction: Receiving, Peer: peer, FileCount: int(binary.LittleEndian.Uint16(f.Payload[6:])), Total: total, Stage: "正在接收"}
 	r.rateTime, r.rateBytes = time.Now(), 0
 	ctx, cancel := context.WithCancel(r.ctx)

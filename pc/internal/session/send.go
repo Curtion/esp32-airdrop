@@ -90,6 +90,7 @@ func (r *runtime) beginSend(req sendRequest) {
 	updates := make(chan sendUpdate)
 	j := &sendJob{ctx: ctx, cancel: cancel, path: path, updates: updates, id: r.l.requestID(), l: r.l, wake: make(chan struct{}, 1)}
 	r.tx, r.txUpdates = j, updates
+	r.clearPeerRefresh()
 	r.s.Active = &Transfer{ID: j.id, Direction: Sending, Peer: req.peer, Name: filepath.Base(j.path), FileCount: 1, Stage: "正在检查文件"}
 	r.sendMessage("")
 	limit := min(r.s.Info.MaxFileSize, uint64(1<<30))

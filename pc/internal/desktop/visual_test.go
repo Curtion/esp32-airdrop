@@ -77,7 +77,7 @@ func captureWindowState(t *testing.T, state string) {
 	case "busy":
 		waitText(t, c, tt, "端口 COM9 正被其他程序占用", "重试")
 	case "empty":
-		waitText(t, c, tt, "暂无附近苹果设备", "刷新")
+		waitText(t, c, tt, "暂无附近苹果设备", "刷新列表")
 	default:
 		name := "书房 Mac mini"
 		peers := append([]byte{2, 2, 3, 4, 5, 6, 7, 210, 3, byte(len(name))}, name...)

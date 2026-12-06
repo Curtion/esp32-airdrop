@@ -23,6 +23,14 @@ const (
 	Failed
 )
 
+type PeerRefreshKind uint8
+
+const (
+	PeerRefreshIdle PeerRefreshKind = iota
+	PeerRefreshList
+	PeerRefreshNames
+)
+
 type Bridge struct {
 	Port serial.Port
 	Name string
@@ -51,9 +59,14 @@ type Snapshot struct {
 	DiagnosticMessage string
 	StatsMessage      string
 
-	Peers           []wire.Peer
-	RefreshingPeers bool
-	RefreshError    string
+	Peers            []wire.Peer
+	RefreshingPeers  bool
+	PeerRefresh      PeerRefreshKind
+	PendingNameMACs  [][6]byte
+	PeerHighlightSeq uint64
+	HighlightedMACs  [][6]byte
+	RefreshError     string
+	RefreshErrorSeq  uint64
 }
 
 type Controller struct {
@@ -107,6 +120,8 @@ func (c *Controller) Snapshot() Snapshot {
 	s.CRCErrors = c.traffic.bad.Load()
 	s.Bridges = slices.Clone(s.Bridges)
 	s.Peers = slices.Clone(s.Peers)
+	s.PendingNameMACs = slices.Clone(s.PendingNameMACs)
+	s.HighlightedMACs = slices.Clone(s.HighlightedMACs)
 	return s
 }
 

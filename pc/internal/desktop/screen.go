@@ -22,6 +22,11 @@ type Screen struct {
 	controller        *session.Controller
 	light, dark       *ui.Theme
 	panel             *ui.Canvas
+	seenHighlightSeq  uint64
+	pendingFlash      map[[6]byte]bool
+	seenRefreshErrSeq uint64
+	refreshToastOpen  bool
+	lastPeerCount     int
 }
 
 func New(controller *session.Controller) *Screen {
@@ -32,6 +37,7 @@ func (s *Screen) View(c *ui.Context) {
 	state := s.controller.Snapshot()
 	theme := selectTheme(c, state.Theme, s.light, s.dark)
 	c.SetTheme(theme)
+	s.syncRefreshToast(c, state)
 	display := describe(state, theme)
 	if state.Active != nil {
 		display.status, display.led = "传输中", theme.Warning
