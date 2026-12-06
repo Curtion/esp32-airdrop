@@ -121,8 +121,8 @@ func TestWindowFollowsSystemAppearance(t *testing.T) {
 		dark          bool
 		chassis, deck color.RGBA
 	}{
-		{false, color.RGBA{0xf3, 0xf4, 0xf6, 255}, color.RGBA{0xfc, 0xfd, 0xff, 255}},
-		{true, color.RGBA{0x12, 0x15, 0x1b, 255}, color.RGBA{0x1a, 0x1f, 0x28, 255}},
+		{false, color.RGBA{0xf4, 0xf5, 0xf6, 255}, color.RGBA{0xff, 0xff, 0xff, 255}},
+		{true, color.RGBA{0x14, 0x16, 0x18, 255}, color.RGBA{0x1c, 0x1f, 0x22, 255}},
 	} {
 		tt.SetDark(view.dark)
 		frame := tt.Image()

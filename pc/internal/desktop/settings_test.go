@@ -60,9 +60,9 @@ func TestSettingsPersistAppearanceDirectoryAndBackgroundNotifications(t *testing
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	dark := color.RGBA{0x1a, 0x1f, 0x28, 255}
+	dark := color.RGBA{0x1c, 0x1f, 0x22, 255}
 	diag := ui.NewTester(desktop.NewDiagnostics(c, nil, nil).View, 760, 540)
-	if tt.Image().RGBAAt(2, 2) != dark || tt.Image().RGBAAt(2, 340) != (color.RGBA{0x12, 0x15, 0x1b, 255}) || diag.Image().RGBAAt(2, 2) != dark {
+	if tt.Image().RGBAAt(2, 2) != dark || tt.Image().RGBAAt(2, 340) != (color.RGBA{0x14, 0x16, 0x18, 255}) || diag.Image().RGBAAt(2, 2) != dark {
 		t.Fatal("主窗口与诊断窗口没有即时应用已选主题")
 	}
 	if tt.HasText("外观主题") {
@@ -89,7 +89,7 @@ func TestStartupLoadsDarkAppearanceAndLeavesSystemLoginPreferenceAlone(t *testin
 	}
 	tt := ui.NewTester(screen.View, 460, 680)
 	deadline := time.After(2 * time.Second)
-	dark := color.RGBA{0x1a, 0x1f, 0x28, 255}
+	dark := color.RGBA{0x1c, 0x1f, 0x22, 255}
 	for tt.Image().RGBAAt(2, 2) != dark {
 		select {
 		case <-c.Changes():

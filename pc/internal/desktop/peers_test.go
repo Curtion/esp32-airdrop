@@ -250,9 +250,9 @@ func TestManualRefreshHighlightsUpdatedRowBorderAndAllowsEmptyNameRefresh(t *tes
 		t.Fatalf("missing peer row bounds: ok=%v rect=%v", ok, row)
 	}
 	flashing := tt.Image().RGBAAt(int(row.X), int(row.Y+row.H/2))
-	normalBorder := color.RGBA{0xdd, 0xe2, 0xea, 0xff}
-	if flashing == normalBorder || flashing.B <= flashing.R {
-		t.Fatalf("expected SignalBlue-tinted border while flashing, got %v (normal %v)", flashing, normalBorder)
+	normalBorder := color.RGBA{0xe1, 0xe5, 0xe9, 0xff}
+	if flashing == normalBorder || flashing.G <= flashing.R {
+		t.Fatalf("expected MineralTeal-tinted border while flashing, got %v (normal %v)", flashing, normalBorder)
 	}
 
 	// After the 600ms flash finishes, border settles back to normal hairline.

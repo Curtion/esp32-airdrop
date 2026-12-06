@@ -67,15 +67,15 @@ func (s *Screen) changeDirectory(path string) {
 
 func (s *Screen) directoryBar(c *ui.Context, path string) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(10, 16).Gap(6).Background(t.Surface).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, "保存目录").FontSize(12).TextColor(t.TextMuted)
-			ui.Text(c, path).FontSize(13).MaxLines(1).TruncateStart().Tooltip(path)
-		})
-		if ui.Button(c, "打开").Disabled(path == "").Clicked() {
+	ui.Row(c).FillWidth().Height(32).AlignItems(ui.Center).Padding(0, 12).Gap(6).
+		Background(t.Surface).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		ui.Icon(c, iconFolder).Size(13, 13).TextColor(t.TextMuted)
+		ui.Text(c, "保存目录").FontSize(11.5).TextColor(t.TextMuted)
+		ui.Text(c, path).FontSize(11.5).TextColor(t.Text).Grow(1).MinWidth(0).MaxLines(1).TruncateStart().Tooltip(path)
+		if ghostButton(c.Key("open-dir"), "打开", path == "").Clicked() {
 			s.OpenSaveDirectory()
 		}
-		if ui.Button(c, "更改").Clicked() {
+		if ghostButton(c.Key("change-dir"), "更改", false).Clicked() {
 			s.changeDirectory(path)
 		}
 	})

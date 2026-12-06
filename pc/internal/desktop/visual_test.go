@@ -55,10 +55,15 @@ func captureWindowState(t *testing.T, state string) {
 	}
 	dir := t.TempDir()
 	if state == "peers" || state == "drag" || state == "settings" {
-		seedHistory(t, dir, session.TransferRecord{ID: "visual", Direction: session.Receiving,
-			Peer: wire.Peer{Name: "书房 Mac mini"}, Name: "工作台 照片.jpg", FileCount: 2,
-			Paths: []string{"工作台 照片.jpg", "设备说明.pdf"}, Total: 3565158,
-			Status: "success", Completed: time.Date(2026, 12, 6, 9, 42, 0, 0, time.Local)})
+		base := time.Date(2026, 12, 6, 9, 42, 0, 0, time.Local)
+		seedHistory(t, dir,
+			session.TransferRecord{ID: "v1", Direction: session.Receiving, Peer: wire.Peer{Name: "书房 Mac mini"}, Name: "工作台 照片.jpg", FileCount: 2, Paths: []string{"工作台 照片.jpg", "设备说明.pdf"}, Total: 3565158, Status: "success", Completed: base},
+			session.TransferRecord{ID: "v2", Direction: session.Sending, Peer: wire.Peer{Name: "书房 Mac mini"}, Name: "固件验收报告_v2.pdf", FileCount: 1, Paths: []string{"固件验收报告_v2.pdf"}, Total: 14829102, Status: "success", Completed: base.Add(-24 * time.Minute)},
+			session.TransferRecord{ID: "v3", Direction: session.Sending, Peer: wire.Peer{MAC: [6]byte{0, 0, 0, 0, 0xab, 0xcd}}, Name: "awdl_capture.pcapng", FileCount: 1, Total: 48234496, Status: "failed", Detail: "对方已拒绝接收", Completed: base.Add(-2 * time.Hour)},
+			session.TransferRecord{ID: "v4", Direction: session.Receiving, Peer: wire.Peer{Name: "林屿的 iPhone"}, Name: "演示录屏.mov", FileCount: 1, Total: 194510848, Status: "cancelled", Completed: base.Add(-4 * time.Hour)},
+			session.TransferRecord{ID: "v5", Direction: session.Receiving, Peer: wire.Peer{Name: "书房 Mac mini"}, Name: "客户发票汇总.zip", FileCount: 4, Paths: []string{"客户发票汇总.zip"}, Total: 892416, Status: "success", Completed: base.Add(-26 * time.Hour)},
+			session.TransferRecord{ID: "v6", Direction: session.Sending, Peer: wire.Peer{Name: "书房 Mac mini"}, Name: "hardware_pinout.png", FileCount: 1, Paths: []string{"hardware_pinout.png"}, Total: 645120, Status: "success", Completed: base.Add(-30 * time.Hour)},
+		)
 	}
 	c := session.New(ports, dir)
 	ctx, stop := context.WithCancel(context.Background())
@@ -144,7 +149,7 @@ func checkBridgeName(t *testing.T, tt *ui.Tester) {
 	const name = "ESP32-C5 桥接器"
 	var required float32
 	ui.Render(func(c *ui.Context) {
-		required, _ = c.MeasureText(1000, ui.Span{Text: name, Font: "Segoe UI, Microsoft YaHei UI", Size: 16, Weight: 600})
+		required, _ = c.MeasureText(1000, ui.Span{Text: name, Font: "Segoe UI, Microsoft YaHei UI", Size: 14, Weight: 600})
 	}, 300, 40, 1)
 	r, ok := tt.Find(name)
 	if !ok || r.W+1 < required {
@@ -166,12 +171,12 @@ func renderWindowState(t *testing.T, view func(*ui.Context), tt *ui.Tester, stat
 			t.Fatalf("拖入文件时投放区域从 %v 移动到 %v", target, over)
 		}
 		bitmap = tt.Image()
-		blue := color.RGBA{0x1a, 0x6b, 0xff, 0xff}
+		accent := color.RGBA{0x0f, 0x76, 0x6e, 0xff}
 		if theme == "dark" {
-			blue = color.RGBA{0x4c, 0x8d, 0xff, 0xff}
+			accent = color.RGBA{0x38, 0xbd, 0xb2, 0xff}
 		}
-		if pixel := bitmap.RGBAAt(int(target.X*scale), int((target.Y+target.H/2)*scale)); pixel != blue {
-			t.Fatalf("拖放边框颜色 %v，期望 %v", pixel, blue)
+		if pixel := bitmap.RGBAAt(int(target.X*scale), int((target.Y+target.H/2)*scale)); pixel != accent {
+			t.Fatalf("拖放边框颜色 %v，期望 %v", pixel, accent)
 		}
 		tt.DragFilesOut()
 	} else {
@@ -193,9 +198,9 @@ func renderWindowState(t *testing.T, view func(*ui.Context), tt *ui.Tester, stat
 			}
 		}
 	} else {
-		deck := color.RGBA{0xfc, 0xfd, 0xff, 0xff}
+		deck := color.RGBA{0xff, 0xff, 0xff, 0xff}
 		if theme == "dark" {
-			deck = color.RGBA{0x1a, 0x1f, 0x28, 0xff}
+			deck = color.RGBA{0x1c, 0x1f, 0x22, 0xff}
 		}
 		if actual := bitmap.RGBAAt(2, 2); actual != deck {
 			t.Fatalf("%s %s header pixel = %v", state, theme, actual)

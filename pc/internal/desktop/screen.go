@@ -13,7 +13,6 @@ type Screen struct {
 	confirmQuit       bool
 	OpenDiagnostics   func()
 	Files             FileShell
-	historyList       ui.ListState
 	settingsOpen      bool
 	notice            string
 	dismissedOutcome  time.Time
@@ -21,24 +20,30 @@ type Screen struct {
 	confirmedTransfer *session.Transfer
 	controller        *session.Controller
 	light, dark       *ui.Theme
-	panel             *ui.Canvas
+	ledBadge          *ui.Canvas
 	peerUI            peerFeedback
 }
 
 func New(controller *session.Controller) *Screen {
-	return &Screen{controller: controller, light: hardwareTheme(false), dark: hardwareTheme(true), panel: ui.NewCanvas(96, 96)}
+	return &Screen{
+		controller: controller,
+		light:      hardwareTheme(false),
+		dark:       hardwareTheme(true),
+		ledBadge:   ui.NewCanvas(48, 48),
+	}
 }
 
 func (s *Screen) View(c *ui.Context) {
 	state := s.controller.Snapshot()
 	theme := selectTheme(c, state.Theme, s.light, s.dark)
 	c.SetTheme(theme)
+	p := uiPalette(theme)
 	s.syncPeerFeedback(c, state)
 	display := describe(state, theme)
 	if state.Active != nil {
 		display.status, display.led = "传输中", theme.Warning
 	}
-	ui.Column(c).Fill().Children(func() {
+	ui.Column(c).Fill().Background(theme.Background).Children(func() {
 		s.header(c, state, display)
 		notice := s.notice
 		if notice == "" && state.Phase == session.Connected {
@@ -48,9 +53,10 @@ func (s *Screen) View(c *ui.Context) {
 			notice = out.Detail
 		}
 		if notice != "" {
-			ui.Row(c).FillWidth().Padding(6, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, notice).Grow(1).Role(ui.RoleAlert)
-				if ui.Button(c, "收起").Clicked() {
+			ui.Row(c).FillWidth().Padding(5, 12).Gap(8).AlignItems(ui.Center).
+				Background(p.DangerSoft).BorderWidth(0, 0, 1, 0).BorderColor(theme.Border).Children(func() {
+				ui.Text(c, notice).Grow(1).MinWidth(0).FontSize(12).TextColor(theme.Danger).Role(ui.RoleAlert)
+				if ghostButton(c, "收起", false).Clicked() {
 					s.notice = ""
 					if state.LastOutcome != nil {
 						s.dismissedOutcome = state.LastOutcome.Completed
@@ -62,28 +68,41 @@ func (s *Screen) View(c *ui.Context) {
 		if state.Active != nil {
 			s.transferBar(c, state.Active)
 		}
-		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-			ui.Column(c).FillWidth().Padding(24, 20).Gap(12).Children(func() {
+		// Split-deck body: top fixed/natural peers deck + bottom flex-fill history ledger.
+		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+			ui.Column(c).FillWidth().Padding(9, 12).Gap(6).
+				BorderWidth(0, 0, 1, 0).BorderColor(theme.Border).Children(func() {
 				if state.Phase == session.Connected {
 					s.nearby(c, state)
 				} else {
-					ui.Text(c, display.heading).FontSize(16).FontWeight(600)
-					ui.Text(c, display.hint).TextColor(theme.TextMuted)
-					if state.Phase == session.Choosing {
-						for _, b := range state.Bridges {
-							if ui.Button(c.Key(b.Port.Name), bridgeLabel(b)).AlignSelf(ui.Start).Clicked() {
-								s.controller.Select(b.Port)
-							}
-						}
-					}
+					s.offlineDeck(c, state, display)
 				}
-				s.recentTransfers(c)
 			})
+			s.recentTransfers(c)
 		})
 		s.directoryBar(c, state.SaveDir)
 	})
 	s.disconnectDialog(c)
 	s.settingsDialog(c, state)
+}
+
+func (s *Screen) offlineDeck(c *ui.Context, state session.Snapshot, display connectionDisplay) {
+	t := c.Theme()
+	p := uiPalette(t)
+	ui.Column(c).FillWidth().Padding(10, 12).Gap(4).
+		Background(t.Surface).Border(1, p.BorderStrong).Radius(6).Children(func() {
+		ui.Text(c, display.heading).FontSize(13).FontWeight(600)
+		ui.Text(c, display.hint).FontSize(12).TextColor(t.TextMuted)
+		if state.Phase == session.Choosing {
+			ui.Row(c).FillWidth().Wrap().Gap(6).Padding(4, 0, 0, 0).Children(func() {
+				for _, b := range state.Bridges {
+					if compactActionButton(c.Key(b.Port.Name), bridgeLabel(b), false, false).Clicked() {
+						s.controller.Select(b.Port)
+					}
+				}
+			})
+		}
+	})
 }
 
 func bridgeLabel(b session.Bridge) string {
@@ -121,50 +140,69 @@ func describe(state session.Snapshot, t *ui.Theme) connectionDisplay {
 
 func (s *Screen) header(c *ui.Context, state session.Snapshot, display connectionDisplay) {
 	t := c.Theme()
+	p := uiPalette(t)
 	name := state.Info.Name
 	if name == "" {
 		name = "桥接器"
 	}
-	width, _ := c.Size()
-	padding, gap := float32(20), float32(12)
-	if width < 420 {
-		padding, gap = 16, 6
+	sep := func() {
+		ui.Box(c).Size(1, 9).Background(p.BorderStrong).AccessHidden(true)
 	}
-	button := func(label string) ui.Element {
-		b := ui.Button(c, label)
-		if width < 420 {
-			b.Padding(6, 7)
-		}
-		return b
-	}
-	ui.Column(c).FillWidth().Padding(16, padding).Gap(12).Background(t.Surface).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(gap).Children(func() {
-			s.indicator(c, display.led)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				if state.Phase == session.Connected && len(state.Bridges) > 1 {
-					ui.MenuButton(c.Key("bridge-selector"), name, func(m *ui.Menu) {
-						for _, b := range state.Bridges {
-							if m.Item(bridgeLabel(b)).Radio(b.Port == state.Port).Chosen() {
-								s.controller.Select(b.Port)
-							}
-						}
-					}).Label("切换桥接器").Disabled(state.Active != nil).AlignSelf(ui.Start)
-				} else {
-					ui.Text(c, name).FontSize(16).FontWeight(600).MaxLines(1).Tooltip(name)
+	ui.Row(c).FillWidth().Padding(8, 12).AlignItems(ui.Center).Gap(8).
+		Background(t.Surface).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		s.indicator(c, display.led, state.Phase == session.Connected || state.Active != nil)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+			if state.Phase == session.Connected && len(state.Bridges) > 1 {
+				sw := ui.ButtonBase(c.Key("bridge-selector")).Label("切换桥接器").Disabled(state.Active != nil).
+					Row().AlignItems(ui.Center).Gap(3).Padding(1, 4).Radius(4).AlignSelf(ui.Start)
+				if sw.Hovered() && state.Active == nil {
+					sw.Background(p.Hover)
 				}
-				ui.Text(c, display.status).TextColor(t.TextMuted).FontSize(12).Role(ui.RoleStatus)
+				sw.Children(func() {
+					ui.Text(c, name).FontSize(14).FontWeight(600).MaxLines(1).MinWidth(0).Shrink(1).Tooltip(name)
+					ui.Icon(c, iconChevronDown).Size(12, 12).TextColor(t.TextMuted)
+				})
+				sw.Menu(func(m *ui.Menu) {
+					for _, b := range state.Bridges {
+						if m.Item(bridgeLabel(b)).Radio(b.Port == state.Port).Chosen() {
+							s.controller.Select(b.Port)
+						}
+					}
+				})
+			} else {
+				ui.Text(c, name).FontSize(14).FontWeight(600).MaxLines(1).Tooltip(name)
+			}
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Text(c, display.status).TextColor(t.TextMuted).FontSize(11).Role(ui.RoleStatus)
+				if state.Phase == session.Connected {
+					sep()
+					ui.Text(c, state.Port.Name).Font("Consolas").FontSize(11).TextColor(t.TextMuted)
+					if state.HasStats {
+						sep()
+						ui.Textf(c, "信道 %d", state.Stats.Channel).FontFeatures("tnum").FontSize(11).TextColor(t.TextMuted)
+						sep()
+						syncText := "等待同步"
+						if state.Stats.Synced {
+							syncText = "已同步"
+						}
+						ui.Text(c, syncText).FontSize(11).TextColor(t.TextMuted)
+					}
+				}
 			})
-			if button("诊断").Clicked() && s.OpenDiagnostics != nil {
+		})
+		ui.Row(c).AlignItems(ui.Center).Gap(2).Children(func() {
+			if iconButton(c.Key("diag"), iconDiagnostics, "诊断", "桥接器诊断").Clicked() && s.OpenDiagnostics != nil {
 				s.OpenDiagnostics()
 			}
-			if button("设置").Clicked() {
+			if iconButton(c.Key("settings"), iconSettings, "设置", "设置").Clicked() {
 				s.settingsOpen = true
 				if s.resident != nil {
 					s.resident.RefreshLogin()
 				}
 			}
+			ui.Box(c).Width(2).AccessHidden(true)
 			if state.Phase == session.Connected {
-				if button("断开").Clicked() {
+				if compactActionButton(c.Key("disconnect"), "断开", false, false).Clicked() {
 					s.RequestDisconnect()
 				}
 			} else {
@@ -172,44 +210,29 @@ func (s *Screen) header(c *ui.Context, state session.Snapshot, display connectio
 				if state.Phase == session.Busy || state.Phase == session.Failed {
 					action = "重试"
 				}
-				if button(action).Disabled(state.Phase == session.Choosing || state.Phase == session.Connecting).Clicked() {
+				disabled := state.Phase == session.Choosing || state.Phase == session.Connecting
+				if compactActionButton(c.Key("connect"), action, true, disabled).Clicked() {
 					s.controller.Connect()
 				}
 			}
 		})
-		if state.Phase == session.Connected {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-				ui.Text(c, state.Port.Name).Font("Consolas").TextColor(t.TextMuted)
-				if state.HasStats {
-					ui.Textf(c, "信道 %d", state.Stats.Channel).FontFeatures("tnum").FontSize(12)
-					syncText := "等待同步"
-					if state.Stats.Synced {
-						syncText = "已同步"
-					}
-					ui.Text(c, syncText).FontSize(12).TextColor(t.TextMuted)
-				}
-			})
-		}
 	})
 }
 
-// The small board is drawn at twice its layout size for high-DPI displays.
-// Its physical indicator follows the session status; adjacent text names it.
-func (s *Screen) indicator(c *ui.Context, led ui.Color) {
+// indicator draws the compact hardware LED bezel at 2x for crisp high-DPI rendering.
+func (s *Screen) indicator(c *ui.Context, led ui.Color, lit bool) {
 	t := c.Theme()
-	ui.Box(c).Size(48, 48).AccessHidden(true).Draw(func(p *ui.Painter, r ui.Rect) {
-		s.panel.Draw(p, func(cp *ui.Painter) {
-			cp.Fill(ui.Rect{X: 1, Y: 1, W: 94, H: 94}, t.Background, 10)
-			cp.Stroke(ui.Rect{X: 1, Y: 1, W: 94, H: 94}, t.Border, 10, 2)
-			cp.Stroke(ui.Rect{X: 22, Y: 18, W: 52, H: 59}, t.TextMuted, 6, 2.6)
-			cp.Stroke(ui.Rect{X: 37, Y: 71, W: 22, H: 10}, t.TextMuted, 2, 2.6)
-			cp.Fill(ui.Rect{X: 32, Y: 31, W: 18, H: 18}, t.Border, 2)
-			cp.Fill(ui.Rect{X: 55, Y: 31, W: 10, H: 10}, led, 5)
-			for i := 0; i < 4; i++ {
-				x := float32(32 + i*9)
-				cp.Line(x, 58, x, 63, 2, t.TextMuted)
+	p := uiPalette(t)
+	ui.Box(c).Size(24, 24).AccessHidden(true).Draw(func(painter *ui.Painter, r ui.Rect) {
+		s.ledBadge.Draw(painter, func(cp *ui.Painter) {
+			cp.Fill(ui.Rect{X: 1, Y: 1, W: 46, H: 46}, p.SurfaceAlt, 12)
+			cp.Stroke(ui.Rect{X: 1, Y: 1, W: 46, H: 46}, t.Border, 12, 2)
+			if lit {
+				halo := led.Mix(p.SurfaceAlt, 0.72)
+				cp.Fill(ui.Rect{X: 11, Y: 11, W: 26, H: 26}, halo, 13)
 			}
+			cp.Fill(ui.Rect{X: 16, Y: 16, W: 16, H: 16}, led, 8)
 		})
-		p.Image(s.panel.Bitmap(), r, ui.Contain)
+		painter.Image(s.ledBadge.Bitmap(), r, ui.Contain)
 	})
 }

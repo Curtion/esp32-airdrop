@@ -23,27 +23,37 @@ func formatBytes(n uint64) string {
 
 func (s *Screen) transferBar(c *ui.Context, a *session.Transfer) {
 	t := c.Theme()
+	p := uiPalette(t)
 	direction := "接收 ← "
 	if a.Direction == session.Sending {
 		direction = "发送 → "
 	}
-	ui.Column(c).FillWidth().Padding(12, 20).Gap(7).Background(t.Surface).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+	ui.Column(c).FillWidth().Padding(8, 12, 9, 12).Gap(5).
+		Background(t.Surface).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Text(c, direction+a.Peer.DisplayName()).Grow(1).MinWidth(0).MaxLines(1).FontWeight(600)
-			if ui.Button(c.Key(a.Generation), "取消").Clicked() {
+			ui.Text(c, direction+a.Peer.DisplayName()).Grow(1).MinWidth(0).MaxLines(1).FontSize(12).FontWeight(600).TextColor(t.Accent)
+			ui.Text(c, a.Stage).TextColor(t.TextMuted).FontSize(11)
+			cancelBtn := ui.ButtonBase(c.Key(a.Generation)).Label("取消").Height(22).Padding(0, 8).Center().Radius(4).
+				Border(1, p.BorderStrong)
+			cancelFG := t.TextMuted
+			if cancelBtn.Hovered() || cancelBtn.Pressed() {
+				cancelBtn.BorderColor(t.Danger).Background(p.DangerSoft)
+				cancelFG = t.Danger
+			}
+			cancelBtn.Children(func() {
+				ui.Text(c, "取消").FontSize(11).TextColor(cancelFG)
+			})
+			if cancelBtn.Clicked() {
 				s.controller.CancelTransfer(a)
 			}
 		})
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			label := a.Name
-			if label == "" && a.FileCount > 0 {
-				label = fmt.Sprintf("预计 %d 个文件", a.FileCount)
-			}
-			if label != "" {
-				ui.Text(c, label).Grow(1).MinWidth(0).MaxLines(1).Tooltip(label)
-			}
-			ui.Text(c, a.Stage).TextColor(t.TextMuted).FontSize(12)
-		})
+		label := a.Name
+		if label == "" && a.FileCount > 0 {
+			label = fmt.Sprintf("预计 %d 个文件", a.FileCount)
+		}
+		if label != "" {
+			ui.Text(c, label).FontSize(12).MaxLines(1).Tooltip(label)
+		}
 		value := -1.0
 		if a.Total > 0 {
 			value = min(1, float64(a.Bytes)/float64(a.Total))
@@ -51,17 +61,17 @@ func (s *Screen) transferBar(c *ui.Context, a *session.Transfer) {
 				value = min(0.99, value)
 			}
 		}
-		ui.Progress(c, value).FillWidth().Label("传输进度")
+		ui.Progress(c, value).FillWidth().Height(4).Radius(2).Background(p.SurfaceAlt).TextColor(t.Accent).Label("传输进度")
 		ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-			// Each byte field fits "1024.00 MiB" at 12 DIP. The changing
-			// digits grow to the left, leaving the percentage and rate still.
-			ui.Text(c, formatBytes(a.Bytes)).Width(78).Font("Consolas").FontSize(12).TextAlign(ui.End)
+			// Fixed-width cells hold up to "1024.00 MiB" at 11 DIP Consolas so
+			// growing digits expand leftward and keep percent/rate steady.
+			ui.Text(c, formatBytes(a.Bytes)).Width(72).Font("Consolas").FontSize(11).TextAlign(ui.End)
 			if a.Total > 0 {
-				ui.Text(c, "/").Font("Consolas").FontSize(12).TextColor(t.TextMuted)
-				ui.Text(c, formatBytes(a.Total)).Width(78).Font("Consolas").FontSize(12).TextAlign(ui.End)
-				ui.Textf(c, "%d%%", int(value*100+0.000001)).Width(34).Font("Consolas").FontSize(12).TextAlign(ui.End)
+				ui.Text(c, "/").Font("Consolas").FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, formatBytes(a.Total)).Width(72).Font("Consolas").FontSize(11).TextAlign(ui.End)
+				ui.Textf(c, "%d%%", int(value*100+0.000001)).Width(30).Font("Consolas").FontSize(11).TextAlign(ui.End)
 			}
-			ui.Text(c, formatBytes(uint64(max(0, a.Rate)))+"/s").Grow(1).Font("Consolas").FontSize(12).TextAlign(ui.End)
+			ui.Text(c, formatBytes(uint64(max(0, a.Rate)))+"/s").Grow(1).Font("Consolas").FontSize(11).TextAlign(ui.End)
 		})
 	})
 }
