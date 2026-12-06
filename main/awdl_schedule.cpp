@@ -29,11 +29,24 @@ bool Timeline::multicast_slot(const Channels& advertised, int64_t now) const {
 }
 
 bool Timeline::can_send(const Channels& channels, int64_t now, uint8_t channel) const {
+    if (now < origin_us || channel == 0) return false;
     const size_t index = slot(now);
     const int64_t phase = (now - origin_us) % eaw_us;
-    return channel != 0 && channels[index] == channel &&
+    const int64_t tail_guard = channel <= 14 ? tail_guard_2g_us : tail_guard_5g_us;
+    return channels[index] == channel &&
            (channels[(index + 15) % 16] == channel || phase >= guard_us) &&
-           (channels[(index + 1) % 16] == channel || phase < eaw_us - guard_us);
+           (channels[(index + 1) % 16] == channel || phase < eaw_us - tail_guard);
+}
+
+size_t Timeline::tx_limit(const Channels& channels, int64_t now, uint8_t channel, size_t max_depth) const {
+    if (!max_depth || !can_send(channels, now, channel)) return 0;
+    if (channel <= 14) return 1;
+    const size_t index = slot(now);
+    const int64_t phase = (now - origin_us) % eaw_us;
+    if (channels[(index + 1) % 16] != channel && phase >= eaw_us - (tail_guard_5g_us + drain_margin_5g_us)) {
+        return 1;
+    }
+    return max_depth;
 }
 
 void Peer::observe(const Action& action, int64_t rx_us, int8_t signal) {
@@ -105,6 +118,19 @@ Channels local_channels(const Timeline& clock, const Peer* sync, const Peer* des
         if (!supported(ch)) ch = 0;
     }
     return channels;
+}
+
+SlotWindow radio_window(const Timeline& clock, const Channels& channels, const Peer* destination,
+                        int64_t now, size_t max_depth) {
+    if (destination && destination->fresh_schedule(now)) {
+        const uint8_t ch = destination->channels[destination->clock.slot(now)];
+        if (supported(ch)) {
+            return {ch, destination->clock.can_send(destination->channels, now, ch),
+                    destination->clock.tx_limit(destination->channels, now, ch, max_depth)};
+        }
+    }
+    const uint8_t ch = channels[clock.slot(now)];
+    return {ch, clock.can_send(channels, now, ch), clock.tx_limit(channels, now, ch, max_depth)};
 }
 
 }  // namespace bridge::awdl

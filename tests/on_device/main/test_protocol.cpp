@@ -282,12 +282,54 @@ void test_dvzip_stored_block_limits() {
     TEST_ASSERT_EQUAL_UINT(0, stored_chunk(bytes, wire));
 }
 
+void test_awdl_channel_switch_window() {
+    using namespace bridge::awdl;
+    const Timeline clock{1'000'000, 0};
+    // Match the real Apple active schedule: 5 GHz run -> 44 -> isolated 2.4 GHz ch 6 -> 149.
+    const Channels active{149, 149, 149, 149, 149, 149, 44, 44, 6, 149, 149, 149, 149, 149, 44, 44};
+    // Continuing slot (sl=0 -> sl=1, both ch 149): open all the way with full pipeline depth.
+    TEST_ASSERT_TRUE(clock.can_send(active, clock.origin_us + eaw_us - 1000, 149));
+    TEST_ASSERT_EQUAL_UINT(4, clock.tx_limit(active, clock.origin_us + eaw_us - 1000, 149, 4));
+    // Pre-switch 5 GHz slot (sl=5 ch 149 -> sl=6 ch 44): tapers to 1, then stops before tail_guard_5g_us.
+    const int64_t sl5 = clock.origin_us + 5 * eaw_us;
+    TEST_ASSERT_EQUAL_UINT(4, clock.tx_limit(active, sl5 + eaw_us - 20'000, 149, 4));
+    TEST_ASSERT_EQUAL_UINT(1, clock.tx_limit(active, sl5 + eaw_us - 13'000, 149, 4));
+    TEST_ASSERT_FALSE(clock.can_send(active, sl5 + eaw_us - 4'000, 149));
+    TEST_ASSERT_EQUAL_UINT(0, clock.tx_limit(active, sl5 + eaw_us - 4'000, 149, 4));
+    // Isolated 2.4 GHz slot (sl=8 ch 6 -> sl=9 ch 149): single-flight and wider tail guard.
+    const int64_t sl8 = clock.origin_us + 8 * eaw_us;
+    TEST_ASSERT_TRUE(clock.can_send(active, sl8 + guard_us, 6));
+    TEST_ASSERT_EQUAL_UINT(1, clock.tx_limit(active, sl8 + guard_us, 6, 4));
+    TEST_ASSERT_FALSE(clock.can_send(active, sl8 + eaw_us - 15'000, 6));
+    TEST_ASSERT_EQUAL_UINT(0, clock.tx_limit(active, sl8 + eaw_us - 15'000, 6, 4));
+    // Destination clock overrides a phase-shifted sync neighbor during active slots,
+    // and falls back to the sync schedule on destination unavailable (0) slots.
+    Peer dest{};
+    dest.clock = Timeline{clock.origin_us + 8'000, 0};
+    dest.clock_us = dest.sequence_us = clock.origin_us;
+    dest.channels = Channels{149, 0, 149, 149, 149, 149, 44, 44, 6, 149, 149, 149, 149, 149, 44, 44};
+    const Channels sync_ch{44, 44, 149, 44, 44, 44, 44, 44, 6, 44, 149, 44, 44, 44, 44, 44};
+    // At sync sl=1 + 2ms, dest is still in sl=0 (phase = eaw_us - 6ms, inside tail_guard_5g_us).
+    const int64_t boundary_t = clock.origin_us + eaw_us + 2'000;
+    const auto w_dest = radio_window(clock, sync_ch, &dest, boundary_t, 4);
+    TEST_ASSERT_EQUAL_UINT8(149, w_dest.channel);
+    TEST_ASSERT_FALSE(w_dest.can_send);
+    TEST_ASSERT_EQUAL_UINT(0, w_dest.tx_limit);
+    // Once dest enters its unavailable sl=1 (ch=0), fall back to sync schedule (ch=44).
+    const int64_t idle_t = dest.clock.origin_us + eaw_us + 10'000;
+    const auto w_fallback = radio_window(clock, sync_ch, &dest, idle_t, 4);
+    TEST_ASSERT_EQUAL_UINT8(44, w_fallback.channel);
+    TEST_ASSERT_TRUE(w_fallback.can_send);
+    TEST_ASSERT_EQUAL_UINT(4, w_fallback.tx_limit);
+}
+
 }  // namespace
 
 void run_protocol_tests() {
     RUN_TEST(test_v1_single_byte_resynchronization);
     RUN_TEST(test_v1_payload_limit);
     RUN_TEST(test_owl_election_order_and_loop_rejection);
+    RUN_TEST(test_awdl_channel_switch_window);
     RUN_TEST(test_mdns_compression_boundaries);
     RUN_TEST(test_mdns_goodbye_grace_and_refresh);
     RUN_TEST(test_ask_object_offsets_and_references);

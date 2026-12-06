@@ -8,6 +8,9 @@ constexpr int64_t tu_us = 1024;
 constexpr int64_t eaw_us = 64 * tu_us;
 constexpr int64_t cycle_us = 16 * eaw_us;
 constexpr int64_t guard_us = 3000;
+constexpr int64_t tail_guard_5g_us = 12'000;
+constexpr int64_t tail_guard_2g_us = 22'000;
+constexpr int64_t drain_margin_5g_us = 6'000;
 constexpr int64_t peer_lifetime_us = 8'000'000;
 constexpr uint32_t local_metric = 80;
 
@@ -18,6 +21,13 @@ struct Timeline {
     size_t slot(int64_t now) const;
     bool multicast_slot(const Channels& advertised, int64_t now) const;
     bool can_send(const Channels& channels, int64_t now, uint8_t channel) const;
+    size_t tx_limit(const Channels& channels, int64_t now, uint8_t channel, size_t max_depth) const;
+};
+
+struct SlotWindow {
+    uint8_t channel{};
+    bool can_send{};
+    size_t tx_limit{};
 };
 
 struct Peer {
@@ -38,5 +48,7 @@ const Peer* select_sync(const Mac& local, std::span<const Peer> peers, int64_t n
 uint8_t discovery_channel(int64_t elapsed_us);
 Channels local_channels(const Timeline& clock, const Peer* sync, const Peer* destination,
                         int64_t now, bool fill_idle);
+SlotWindow radio_window(const Timeline& clock, const Channels& channels, const Peer* destination,
+                        int64_t now, size_t max_depth);
 
 }  // namespace bridge::awdl

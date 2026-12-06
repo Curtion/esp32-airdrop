@@ -69,8 +69,8 @@ struct Tx {
 };
 
 // Keep atomic indices internal on C5. External PSRAM holds only packet storage.
-EXT_RAM_BSS_ATTR std::array<Rx, 16> rx_buffers;
-EXT_RAM_BSS_ATTR std::array<Tx, 64> tx_buffers;
+EXT_RAM_BSS_ATTR std::array<Rx, 64> rx_buffers;
+EXT_RAM_BSS_ATTR std::array<Tx, 128> tx_buffers;
 EXT_RAM_BSS_ATTR std::array<Tx, 8> group_buffers;
 Ring<Rx> incoming{rx_buffers};
 Ring<Tx> outgoing{tx_buffers};
@@ -247,10 +247,10 @@ void radio_step() {
     // when unicast traffic most recently followed another neighbor's schedule.
     const bool group_window = multicast.front() && (!sync || clock.multicast_slot(sync->channels, now));
     const Channels channels = local_channels(clock, sync, group_window ? nullptr : dest, now, fill_idle);
-    const uint8_t target = channels[clock.slot(now)];
-    update_channel(target, now);
+    const auto window = radio_window(clock, channels, group_window ? nullptr : dest, now, pipeline_depth);
+    update_channel(window.channel, now);
     stats_channel_sync.store(channel | (sync ? 0x100u : 0u));
-    if (!radio_valid || target != channel || now < ready_us || !clock.can_send(channels, now, channel)) return;
+    if (!radio_valid || window.channel != channel || now < ready_us || !window.can_send) return;
 
     std::array<uint8_t, 1320> frame;
     if (now >= advertise_us && outstanding.load() < pipeline_depth) {
@@ -271,7 +271,7 @@ void radio_step() {
             advertise_us = now + 25'000;
         }
     }
-    for (size_t i = 0; i < pipeline_depth && outstanding.load() < pipeline_depth; ++i) {
+    for (size_t i = 0; i < window.tx_limit && outstanding.load() < window.tx_limit; ++i) {
         // A multicast packet waiting for a rendezvous must not block TCP.
         const bool send_group = group_window && multicast.front() &&
             (!sync || sync->clock.can_send(sync->channels, now, channel));
@@ -347,7 +347,8 @@ esp_err_t init() {
     ESP_RETURN_ON_ERROR(esp_wifi_set_promiscuous_filter(&filter), "awdl", "RX filter");
     ESP_RETURN_ON_ERROR(esp_wifi_set_promiscuous_rx_cb(capture), "awdl", "RX callback");
     local_clock.origin_us = esp_timer_get_time();
-    if (xTaskCreate(run, "awdl_radio", 6144, nullptr, 6, &radio_task) != pdPASS) return ESP_ERR_NO_MEM;
+    // Stay above lwIP tcpip (18) so RX bursts and EAW channel switches are not preempted.
+    if (xTaskCreate(run, "awdl_radio", 6144, nullptr, 19, &radio_task) != pdPASS) return ESP_ERR_NO_MEM;
     ESP_RETURN_ON_ERROR(esp_wifi_set_promiscuous(true), "awdl", "RX start");
     esp_timer_create_args_t timer_args{};
     timer_args.callback = [](void*) { xTaskNotifyGive(radio_task); };

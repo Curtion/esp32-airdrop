@@ -13,6 +13,7 @@ EXPECTED = {
     "test_v1_single_byte_resynchronization",
     "test_v1_payload_limit",
     "test_owl_election_order_and_loop_rejection",
+    "test_awdl_channel_switch_window",
     "test_mdns_compression_boundaries",
     "test_mdns_goodbye_grace_and_refresh",
     "test_ask_object_offsets_and_references",
