@@ -1,0 +1,170 @@
+package session_test
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+	"testing/synctest"
+
+	"github.com/Curtion/esp32-airdrop/pc/internal/serial"
+	"github.com/Curtion/esp32-airdrop/pc/internal/session"
+	"github.com/Curtion/esp32-airdrop/pc/internal/simulator"
+	"github.com/Curtion/esp32-airdrop/pc/internal/wire"
+)
+
+func receiveTemp(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, key := range []string{"TMP", "TMPDIR", "TEMP"} {
+		t.Setenv(key, dir)
+	}
+	return dir
+}
+func requireEmpty(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("left files in %q: %v (%v)", dir, entries, err)
+	}
+}
+
+func TestReceiveFailureRemovesSpoolAndEveryPartialMember(t *testing.T) {
+	for _, name := range []string{"invalid path", "reserved name", "wrong crc", "bad USB frame", "unplug", "cancel", "peer abort"} {
+		t.Run(name, func(t *testing.T) {
+			cfg, save, spool := t.TempDir(), t.TempDir(), receiveTemp(t)
+			data := dvzipMembers("可用.txt", "第二份")
+			switch name {
+			case "invalid path":
+				data = dvzipMembers("可用.txt", "../错误")
+			case "reserved name":
+				data = dvzipMembers("可用.txt", "AUX.txt")
+			}
+			synctest.Test(t, func(t *testing.T) {
+				ports := simulator.New()
+				b := ports.Add(portA, "桥接器")
+				c, stop := runController(t, ports, cfg)
+				defer stop()
+				c.ChangeSaveDir(save)
+				synctest.Wait()
+				beginReceive(t, b, 2, 0, 0)
+				emitReceive(t, b, wire.RecvData, data)
+				if entries, err := os.ReadDir(spool); err != nil || len(entries) == 0 {
+					t.Fatalf("missing staged archive %v %v", entries, err)
+				}
+				switch name {
+				case "bad USB frame":
+					broken, err := wire.Encode(wire.Frame{Type: wire.RecvEnd, ID: receiveID, Payload: checksumRequest(data)})
+					if err != nil {
+						t.Fatal(err)
+					}
+					broken[12] ^= 1
+					if err := b.EmitBytes(broken); err != nil {
+						t.Fatal(err)
+					}
+				case "unplug":
+					ports.Remove(portA)
+				case "cancel":
+					c.CancelTransfer(c.Snapshot().Active)
+				case "peer abort":
+					emitReceive(t, b, wire.TransferAbort, []byte{wire.StatusAborted})
+				default:
+					check := checksumRequest(data)
+					reason := byte(wire.StatusStorageError)
+					if name == "wrong crc" {
+						check[8] ^= 1
+						reason = wire.StatusCRCError
+					}
+					emitReceive(t, b, wire.RecvEnd, check)
+					wantAck(t, b, 0, reason, 0, data)
+				}
+				synctest.Wait()
+				requireEmpty(t, save)
+				requireEmpty(t, spool)
+				s := c.Snapshot()
+				if s.Active != nil || s.LastOutcome == nil || s.LastOutcome.Detail == "" || len(s.LastOutcome.Paths) != 0 {
+					t.Fatalf("outcome %+v", s)
+				}
+				want := session.TransferFailed
+				if name == "cancel" || name == "peer abort" {
+					want = "cancelled"
+				}
+				if s.LastOutcome.Status != want {
+					t.Fatalf("status %q, want %q", s.LastOutcome.Status, want)
+				}
+				if name == "cancel" || name == "bad USB frame" {
+					reason := byte(wire.StatusAborted)
+					if name == "bad USB frame" {
+						reason = wire.StatusCRCError
+					}
+					fs := b.Received()
+					f := fs[len(fs)-1]
+					if f.Type != wire.TransferAbort || f.ID != receiveID || !bytes.Equal(f.Payload, []byte{reason}) {
+						t.Fatalf("abort frame %+v", f)
+					}
+				}
+			})
+		})
+	}
+}
+
+// Fail the final serial write after the files have reached the destination.
+type refuseCommit struct {
+	serial.Transport
+	seen chan bool
+	path string
+}
+
+func (p refuseCommit) Open(port serial.Port) (io.ReadWriteCloser, error) {
+	h, err := p.Transport.Open(port)
+	if err != nil {
+		return nil, err
+	}
+	return commitPort{h, p}, nil
+}
+
+type commitPort struct {
+	io.ReadWriteCloser
+	p refuseCommit
+}
+
+func (h commitPort) Write(data []byte) (int, error) {
+	if len(data) >= 24 && data[4] == wire.RecvAck && data[16] == 0 && data[17] == wire.StatusOK {
+		info, err := os.Stat(h.p.path)
+		h.p.seen <- err == nil && info.Size() == int64(len("苹果文件"))
+		return 0, io.ErrClosedPipe
+	}
+	return h.ReadWriteCloser.Write(data)
+}
+
+func TestFailedCommitWriteRollsBackAndLeavesReopenedSessionReady(t *testing.T) {
+	cfg, save, spool := t.TempDir(), t.TempDir(), receiveTemp(t)
+	synctest.Test(t, func(t *testing.T) {
+		ports := simulator.New()
+		b := ports.Add(portA, "桥接器")
+		seen := make(chan bool, 1)
+		c, stop := runController(t, refuseCommit{ports, seen, filepath.Join(save, "a")}, cfg)
+		defer stop()
+		c.ChangeSaveDir(save)
+		synctest.Wait()
+		data := dvzipMembers("a", "b")
+		beginReceive(t, b, 2, 0, 0)
+		emitReceive(t, b, wire.RecvData, data)
+		emitReceive(t, b, wire.RecvEnd, checksumRequest(data))
+		select {
+		case ok := <-seen:
+			if !ok {
+				t.Fatal("files missing at commit")
+			}
+		default:
+			t.Fatal("no final acknowledgment attempt")
+		}
+		requireEmpty(t, save)
+		requireEmpty(t, spool)
+		s := c.Snapshot()
+		if s.Phase != session.Connected || s.Active != nil || s.LastOutcome == nil || s.LastOutcome.Status != "failed" {
+			t.Fatalf("after failed ACK %+v", s)
+		}
+	})
+}

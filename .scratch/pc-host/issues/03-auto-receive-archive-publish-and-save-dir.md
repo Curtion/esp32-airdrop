@@ -4,12 +4,16 @@
 
 **Blocked by:** 02: 附近苹果设备发现列表与手动刷新/重新查名
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] 收到 `RECV_BEGIN` 后按序将 `RECV_DATA` 写入临时暂存文件并增量计算总字节与 IEEE CRC-32；参考进度优先使用 `content_length`，为 `0` 时使用 `expected_size` 且提交前封顶 99%，两者均为 `0` 时展示不定进度与已收字节及实时速率
-- [ ] 收到 `RECV_PROBE` 时在独立工作协程仅校验暂存**归档**完整性并回复 `RECV_ACK(IS_PROBE=1, OK/INCOMPLETE/CRC_ERROR)`，严禁在保存目录提前创建或发布任何文件；返回 `INCOMPLETE` 后可继续接收后续 `RECV_DATA` 直至 `RECV_END`
-- [ ] 收到 `RECV_END` 后核验总字节数与 IEEE CRC-32，安全校验 gzip/DVZip 与 odc CPIO 成员（拒绝超 1 GiB、路径穿越、非法字符、Windows 保留名与非普通文件异常），在保存目录原子独占发布并在重名时按 `name (1).ext` 编号不覆盖原文件，最后回复 `RECV_ACK(IS_PROBE=0, OK, file_count, crc32)`；任何校验、磁盘写入或回执发送失败均回滚已发布与暂存文件并回报错误状态
-- [ ] 大文件解压校验耗时超过 15 秒期间，独立 5 秒心跳协程持续收发 `PING`/`PONG` 不断连；活动**接收**期间点击“取消”发送 `TRANSFER_ABORT(ABORTED)` 并清理暂存，意外拔出或坏帧中断同样不残留临时文件
-- [ ] 主窗口在**接收**进行中自动展开活动**传输**遥测条（通过 `peer_mac` 关联显示**苹果设备**可读名，未知则回退 MAC 末 2 字节）并锁定“刷新/重新查名”；活动**传输**期间点击“断开”弹出轻量二次确认，确认后先发 `TRANSFER_ABORT` 再发 `GOODBYE` 并释放串口
-- [ ] 主窗口底部常驻显示当前保存目录（首次默认 `~/Downloads/AirDrop`），通过桌面外壳边界接缝支持“打开”目录与“更改...”目录选择并原子持久化至配置目录
-- [ ] 通过内存模拟**桥接器**、`t.TempDir()` 真实磁盘与 `ui.NewTester` 端到端覆盖单文件/多文件**接收**、`RECV_PROBE` 完整与 `INCOMPLETE` 续传、重名编号、恶意路径与坏 CRC 拒收回滚、慢速解压期间心跳存活、取消与断开二次确认
+- [x] 收到 `RECV_BEGIN` 后按序将 `RECV_DATA` 写入临时暂存文件并增量计算总字节与 IEEE CRC-32；参考进度优先使用 `content_length`，为 `0` 时使用 `expected_size` 且提交前封顶 99%，两者均为 `0` 时展示不定进度与已收字节及实时速率
+- [x] 收到 `RECV_PROBE` 时在独立工作协程仅校验暂存**归档**完整性并回复 `RECV_ACK(IS_PROBE=1, OK/INCOMPLETE/CRC_ERROR)`，严禁在保存目录提前创建或发布任何文件；返回 `INCOMPLETE` 后可继续接收后续 `RECV_DATA` 直至 `RECV_END`
+- [x] 收到 `RECV_END` 后核验总字节数与 IEEE CRC-32，安全校验 gzip/DVZip 与 odc CPIO 成员（拒绝超 1 GiB、路径穿越、非法字符、Windows 保留名与非普通文件异常），在保存目录原子独占发布并在重名时按 `name (1).ext` 编号不覆盖原文件，最后回复 `RECV_ACK(IS_PROBE=0, OK, file_count, crc32)`；任何校验、磁盘写入或回执发送失败均回滚已发布与暂存文件并回报错误状态
+- [x] 大文件解压校验耗时超过 15 秒期间，独立 5 秒心跳协程持续收发 `PING`/`PONG` 不断连；活动**接收**期间点击“取消”发送 `TRANSFER_ABORT(ABORTED)` 并清理暂存，意外拔出或坏帧中断同样不残留临时文件
+- [x] 主窗口在**接收**进行中自动展开活动**传输**遥测条（通过 `peer_mac` 关联显示**苹果设备**可读名，未知则回退 MAC 末 2 字节）并锁定“刷新/重新查名”；活动**传输**期间点击“断开”弹出轻量二次确认，确认后先发 `TRANSFER_ABORT` 再发 `GOODBYE` 并释放串口
+- [x] 主窗口底部常驻显示当前保存目录（首次默认 `~/Downloads/AirDrop`），通过桌面外壳边界接缝支持“打开”目录与“更改...”目录选择并原子持久化至配置目录
+- [x] 通过内存模拟**桥接器**、`t.TempDir()` 真实磁盘与 `ui.NewTester` 端到端覆盖单文件/多文件**接收**、`RECV_PROBE` 完整与 `INCOMPLETE` 续传、重名编号、恶意路径与坏 CRC 拒收回滚、慢速解压期间心跳存活、取消与断开二次确认
+
+## Comments
+
+- 2026-12-06，提交 e668a42、f534c31。Mac 原生隔空投送向 Windows 上位机一次发送两份带中文与空格的文件，8,193 字节 CRC-32 a120fb65，3,145,741 字节 CRC-32 a425ccf6，两份 SHA-256 均与 Mac 源端完全一致。内存串口与真实 NTFS 测试覆盖分片续传、仅探测不发布、CRC 与路径拒收、重名、回执失败回滚。真实 NTFS 操作阻塞超过 16 秒时，独立心跳持续，并可取消。主窗口在无硬件时也可更改和打开保存目录。

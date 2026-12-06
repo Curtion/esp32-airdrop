@@ -1,6 +1,8 @@
 # ESP32-C5 AirDrop 桌面端上位机功能与界面规格
 
-Status: ready-for-agent
+Status: resolved
+
+2026-12-06，八张工单已关闭。Windows amd64 原生成品、ESP32-C5 与 Mac mini 的双向传输、托盘通知、热插拔、诊断和双主题界面均已验证。测试数据、硬件条件和满队列时的控制帧行为见[最终验收记录](issues/08-dual-theme-visual-audit-and-hardware-e2e.md)。
 
 ## Problem Statement
 
