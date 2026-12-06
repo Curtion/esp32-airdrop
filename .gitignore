@@ -17,6 +17,7 @@
 *.log
 
 # Build artifacts and directories
+/pc/.mygo/
 /pc/mygo_windows_*.syso
 bridge_airdrop_assets/
 bridge_private_key.der.S

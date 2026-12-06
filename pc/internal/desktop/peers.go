@@ -172,7 +172,7 @@ func (s *Screen) nearby(c *ui.Context, state session.Snapshot) {
 				ui.Icon(c, iconChevronDown).Size(12, 12).TextColor(moreFG)
 			})
 			moreBtn.PopoverMenuButton(func(m *ui.Menu) {
-				if m.Item("更新名称").Subtitle("忽略缓存，重新读取苹果设备名称").Chosen() {
+				if m.Item("更新名称").Subtitle("重新读取苹果设备名称").Chosen() {
 					s.controller.RefreshPeers(true)
 				}
 			}, ui.PopoverMenuButtonOptions{
