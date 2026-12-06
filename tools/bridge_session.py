@@ -94,7 +94,7 @@ class BridgeConnection:
         decoder = FrameDecoder()
         try:
             while not self._closed:
-                data = self._port.read(min(getattr(self._port, "in_waiting", 0) or 1, 8192))
+                data = self._port.read(min(getattr(self._port, "in_waiting", 0) or 1, 32768))
                 received = False
                 for frame in decoder.feed_events(data):
                     if frame is None:
@@ -475,24 +475,27 @@ class BridgeConnection:
         if not 0 < transfer_id <= 0xffffffff:
             raise ValueError("invalid transfer ID")
         data = encode(Frame(kind, transfer_id, payload))
-        with self._write_lock, self._changed:
-            self._check_link()
-            if kind == Type.RECV_ACK:
-                self.check_receive_active(transfer_id)
-            if kind in (Type.SEND_DATA, Type.SEND_END) and (transfer_id != self._send_id or self._send_aborting):
-                raise ConnectionAbortedError("send transfer is no longer active")
+        with self._write_lock:
+            with self._changed:
+                self._check_link()
+                if kind == Type.RECV_ACK:
+                    self.check_receive_active(transfer_id)
+                if kind in (Type.SEND_DATA, Type.SEND_END) and (transfer_id != self._send_id or self._send_aborting):
+                    raise ConnectionAbortedError("send transfer is no longer active")
+                if kind == Type.TRANSFER_ABORT and transfer_id == self._send_id:
+                    self._send_aborting = True
             try:
                 if self._port.write(data) != len(data):
                     raise OSError("short transfer frame write")
             except OSError as exc:
-                self._error = exc
-                self._changed.notify_all()
+                with self._changed:
+                    self._error = exc
+                    self._changed.notify_all()
                 raise
             if complete_receive:
-                self._discard_receive(transfer_id)
-                self._changed.notify_all()
-            if kind == Type.TRANSFER_ABORT and transfer_id == self._send_id:
-                self._send_aborting = True
+                with self._changed:
+                    self._discard_receive(transfer_id)
+                    self._changed.notify_all()
 
     def ack_receive(self, transfer_id, *, probe, status, files, crc):
         if transfer_id < 0x80000001:
@@ -500,10 +503,36 @@ class BridgeConnection:
         self._write_transfer(Type.RECV_ACK, transfer_id, struct.pack("<BBHI", probe, status, files, crc),
                              complete_receive=not probe or status not in (Status.OK, Status.INCOMPLETE))
 
+    @property
+    def batches_send_data(self):
+        return isinstance(self._port, serial.Serial)
+
     def send_data(self, transfer_id, data):
         if not 0 < transfer_id < 0x80000000 or not data:
             raise ValueError("invalid SEND_DATA transfer ID or empty data")
         self._write_transfer(Type.SEND_DATA, transfer_id, data)
+
+    def send_data_batch(self, transfer_id, chunks):
+        if not 0 < transfer_id < 0x80000000 or not chunks:
+            raise ValueError("invalid SEND_DATA transfer ID or empty batch")
+        if len(chunks) == 1 or not isinstance(self._port, serial.Serial):
+            for chunk in chunks:
+                self.send_data(transfer_id, chunk)
+            return
+        data = b"".join(encode(Frame(Type.SEND_DATA, transfer_id, chunk)) for chunk in chunks)
+        with self._write_lock:
+            with self._changed:
+                self._check_link()
+                if transfer_id != self._send_id or self._send_aborting:
+                    raise ConnectionAbortedError("send transfer is no longer active")
+            try:
+                if self._port.write(data) != len(data):
+                    raise OSError("short transfer frame write")
+            except OSError as exc:
+                with self._changed:
+                    self._error = exc
+                    self._changed.notify_all()
+                raise
 
     def send_end(self, transfer_id, total, crc):
         if not 0 < transfer_id < 0x80000000:
@@ -568,6 +597,8 @@ def open_port(port=None, *, serial_numbers=(TRUSTED_SERIAL,)):
         device.write_timeout = .8
         device.port = candidates[0]
         device.open()
+        if hasattr(device, "set_buffer_size"):
+            device.set_buffer_size(rx_size=65536, tx_size=65536)
         return device
     except BaseException:
         device.close()

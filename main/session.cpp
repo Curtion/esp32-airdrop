@@ -114,7 +114,9 @@ void Session::hello(Frame frame, uint32_t now_ms) {
 }
 
 void Session::dispatch(Frame frame, uint32_t now_ms) {
-    expire(now_ms);
+    if (frame.type != Type::send_data) {
+        expire(now_ms);
+    }
     if (frame.type == Type::recv_ack || (frame.type == Type::transfer_abort && frame.id >= 0x80000001)) {
         if (active_ && frame.id >= 0x80000001 && receive::dispatch(frame)) last_activity_ms_ = now_ms;
         return;

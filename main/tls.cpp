@@ -28,7 +28,10 @@ int configure(mbedtls_ssl_config& config, int role) {
     if (result != 0) return result;
     // AirDrop accepts build-local self-signed identities for discovery.
     if (role == MBEDTLS_SSL_IS_CLIENT) mbedtls_ssl_conf_authmode(&config, MBEDTLS_SSL_VERIFY_NONE);
-    static constexpr int suites[]{
+    // Server (Receive) prefers AES-128-GCM so macOS doesn't trigger mbedTLS's
+    // constant-time MAC-then-Encrypt decryption loop; Client (Send) prefers
+    // AES-128-CBC + HMAC-SHA1 where both AES and SHA run in ESP32-C5 GDMA hardware.
+    static constexpr int server_suites[]{
 #if defined(MBEDTLS_SSL_PROTO_TLS1_3)
         MBEDTLS_TLS1_3_AES_128_GCM_SHA256, MBEDTLS_TLS1_3_AES_256_GCM_SHA384,
 #endif
@@ -36,7 +39,16 @@ int configure(mbedtls_ssl_config& config, int role) {
         MBEDTLS_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
         MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256, MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256, 0
     };
-    mbedtls_ssl_conf_ciphersuites(&config, suites);
+    static constexpr int client_suites[]{
+        MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA, MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA,
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+        MBEDTLS_TLS1_3_AES_128_GCM_SHA256, MBEDTLS_TLS1_3_AES_256_GCM_SHA384,
+#endif
+        MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+        MBEDTLS_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+        MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256, MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256, 0
+    };
+    mbedtls_ssl_conf_ciphersuites(&config, role == MBEDTLS_SSL_IS_CLIENT ? client_suites : server_suites);
     return mbedtls_ssl_conf_own_cert(&config, &certificate, &key);
 }
 

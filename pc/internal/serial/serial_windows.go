@@ -17,6 +17,7 @@ var (
 	portsClass   = windows.GUID{Data1: 0x4d36e978, Data2: 0xe325, Data3: 0x11ce, Data4: [8]byte{0xbf, 0xc1, 8, 0, 0x2b, 0xe1, 3, 0x18}}
 	comInterface = windows.GUID{Data1: 0x86e0d1e0, Data2: 0x8089, Data3: 0x11d0, Data4: [8]byte{0x9c, 0xe4, 8, 0, 0x3e, 0x30, 0x1f, 0x73}}
 	parentKey    = windows.DEVPROPKEY{FmtID: windows.DEVPROPGUID{Data1: 0x4340a6c5, Data2: 0x93fa, Data3: 0x4706, Data4: [8]byte{0x97, 0x2c, 0x7b, 0x64, 0x80, 8, 0xa5, 0xa7}}, PID: 8}
+	procSetupComm = windows.NewLazySystemDLL("kernel32.dll").NewProc("SetupComm")
 )
 
 func isBridgeInstance(id string) bool {
@@ -122,10 +123,23 @@ func openInterface(path string) (io.ReadWriteCloser, error) {
 		windows.CloseHandle(handle)
 		return nil, err
 	}
-	return &stream{handle: handle}, nil
+	readEvent, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		windows.CloseHandle(handle)
+		return nil, err
+	}
+	writeEvent, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		windows.CloseHandle(readEvent)
+		windows.CloseHandle(handle)
+		return nil, err
+	}
+	return &stream{handle: handle, readEvent: readEvent, writeEvent: writeEvent}, nil
 }
 
 func configure(h windows.Handle) error {
+	// Ask usbser.sys for 64 KiB kernel RX/TX buffers to absorb Full-Speed USB bursts.
+	_, _, _ = procSetupComm.Call(uintptr(h), 65536, 65536)
 	var dcb windows.DCB
 	dcb.DCBlength = uint32(unsafe.Sizeof(dcb))
 	if err := windows.GetCommState(h, &dcb); err != nil {
@@ -146,23 +160,34 @@ func configure(h windows.Handle) error {
 // Reads and writes must proceed independently while a read is pending.
 // Closing prevents new submissions and cancels outstanding overlapped I/O.
 type stream struct {
-	handle    windows.Handle
-	mu        sync.Mutex
-	pending   sync.WaitGroup
-	closed    bool
-	closeOnce sync.Once
-	closeErr  error
+	handle     windows.Handle
+	readEvent  windows.Handle
+	writeEvent windows.Handle
+	readMu     sync.Mutex
+	writeMu    sync.Mutex
+	mu         sync.Mutex
+	pending    sync.WaitGroup
+	closed     bool
+	closeOnce  sync.Once
+	closeErr   error
 }
 
-func (s *stream) Read(buf []byte) (int, error)  { return s.transfer(buf, false) }
-func (s *stream) Write(buf []byte) (int, error) { return s.transfer(buf, true) }
+func (s *stream) Read(buf []byte) (int, error) {
+	s.readMu.Lock()
+	defer s.readMu.Unlock()
+	return s.transfer(buf, false, s.readEvent)
+}
 
-func (s *stream) transfer(buf []byte, write bool) (int, error) {
-	event, err := windows.CreateEvent(nil, 1, 0, nil)
-	if err != nil {
+func (s *stream) Write(buf []byte) (int, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.transfer(buf, true, s.writeEvent)
+}
+
+func (s *stream) transfer(buf []byte, write bool, event windows.Handle) (int, error) {
+	if err := windows.ResetEvent(event); err != nil {
 		return 0, err
 	}
-	defer windows.CloseHandle(event)
 	op := windows.Overlapped{HEvent: event}
 	var n uint32
 	s.mu.Lock()
@@ -172,6 +197,7 @@ func (s *stream) transfer(buf []byte, write bool) (int, error) {
 	}
 	s.pending.Add(1)
 	defer s.pending.Done()
+	var err error
 	if write {
 		err = windows.WriteFile(s.handle, buf, &n, &op)
 	} else {
@@ -196,6 +222,8 @@ func (s *stream) Close() error {
 		s.mu.Unlock()
 		s.pending.Wait()
 		s.closeErr = windows.CloseHandle(s.handle)
+		_ = windows.CloseHandle(s.readEvent)
+		_ = windows.CloseHandle(s.writeEvent)
 	})
 	return s.closeErr
 }

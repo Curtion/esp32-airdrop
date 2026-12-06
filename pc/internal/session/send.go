@@ -152,7 +152,9 @@ func (j *sendJob) run(peer wire.Peer, limit uint64, chunk int) {
 	}
 	var offset uint64
 	var sum uint32
+	const maxBatchFrames = 4
 	buf := make([]byte, chunk)
+	wireBuf := make([]byte, 0, maxBatchFrames*(16+chunk))
 	for offset < size {
 		select {
 		case <-j.ctx.Done():
@@ -160,16 +162,25 @@ func (j *sendJob) run(peer wire.Peer, limit uint64, chunk int) {
 		case <-j.wake:
 		}
 		for j.ctx.Err() == nil && offset < j.allow.Load() {
-			p := buf[:min(uint64(chunk), j.allow.Load()-offset)]
-			if _, err := io.ReadFull(f, p); err != nil {
-				j.report(sendUpdate{err: errors.New("读取源文件失败，文件可能已变更，请重新选择"), storageError: true})
+			wireBuf = wireBuf[:0]
+			for frames := 0; frames < maxBatchFrames && j.ctx.Err() == nil && offset < j.allow.Load(); frames++ {
+				p := buf[:min(uint64(chunk), j.allow.Load()-offset)]
+				if _, err := io.ReadFull(f, p); err != nil {
+					j.report(sendUpdate{err: errors.New("读取源文件失败，文件可能已变更，请重新选择"), storageError: true})
+					return
+				}
+				var encErr error
+				wireBuf, encErr = wire.AppendEncode(wireBuf, wire.Frame{Type: wire.SendData, ID: j.id, Payload: p})
+				if encErr != nil {
+					j.l.close()
+					return
+				}
+				offset += uint64(len(p))
+				sum = crc32.Update(sum, crc32.IEEETable, p)
+			}
+			if len(wireBuf) > 0 && !j.writeRaw(wireBuf, offset) {
 				return
 			}
-			offset += uint64(len(p))
-			if !j.write(wire.SendData, p, offset) {
-				return
-			}
-			sum = crc32.Update(sum, crc32.IEEETable, p)
 		}
 	}
 	if j.write(wire.SendEnd, wire.SendEndPayload(size, sum), offset) {
@@ -184,6 +195,20 @@ func (j *sendJob) report(update sendUpdate) bool {
 	case <-j.ctx.Done():
 		return false
 	}
+}
+
+func (j *sendJob) writeRaw(data []byte, offset uint64) bool {
+	err := j.l.writeRawIf(data, func() error {
+		if err := j.ctx.Err(); err != nil {
+			return err
+		}
+		j.issued.Store(offset)
+		return nil
+	})
+	if err != nil && j.ctx.Err() == nil {
+		j.l.close()
+	}
+	return err == nil
 }
 
 func (j *sendJob) write(kind byte, payload []byte, offset uint64) bool {

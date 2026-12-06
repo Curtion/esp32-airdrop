@@ -26,7 +26,7 @@ namespace bridge::awdl {
 namespace {
 
 constexpr size_t peer_limit = 8;
-constexpr size_t pipeline_depth = 4;
+constexpr size_t pipeline_depth = 8;
 #if CONFIG_AWDL_FILL_IDLE_SLOTS
 constexpr bool fill_idle = true;
 #else
@@ -63,7 +63,7 @@ struct Rx {
 };
 struct Tx {
     Mac destination;
-    std::array<uint8_t, 1280> ipv6;
+    std::array<uint8_t, 1500> frame;  // 40-byte 802.11+LLC+AWDL header + up to 1460-byte IPv6 in-place.
     uint16_t length;
     int64_t queued_us;
 };
@@ -84,16 +84,46 @@ std::array<Signal, peer_limit> signals;
 portMUX_TYPE signal_lock = portMUX_INITIALIZER_UNLOCKED;
 
 TaskHandle_t radio_task;
+esp_timer_handle_t slot_timer;
+std::atomic<int64_t> timer_deadline_us{};
 Timeline local_clock;
 Mac last_destination;
 Mac sync_neighbor;
 int64_t destination_us{}, ready_us{}, retry_us{}, advertise_us{}, next_neighbors_us{};
-bool radio_valid{};
+bool radio_valid{}, peers_dirty{true};
 uint8_t channel{};
 uint16_t sequence{}, data_sequence{};
 unsigned advertisements{};
+const Peer* cached_sync{};
+Channels cached_channels{};
+size_t cached_slot{16};
+Mac cached_dest_mac{};
 std::atomic<unsigned> outstanding{}, stats_channel_sync{};
 std::atomic<uint32_t> unicast_ok{}, unicast_failed{};
+
+// Adaptive HT20 TX rate ladder for unicast data; control/multicast stay at MCS0_LGI.
+constexpr std::array<wifi_phy_rate_t, 7> data_rates{
+    WIFI_PHY_RATE_MCS0_LGI, WIFI_PHY_RATE_MCS2_LGI, WIFI_PHY_RATE_MCS4_LGI,
+    WIFI_PHY_RATE_MCS5_LGI, WIFI_PHY_RATE_MCS6_LGI, WIFI_PHY_RATE_MCS7_LGI,
+    WIFI_PHY_RATE_MCS7_SGI,
+};
+std::atomic<unsigned> rate_index{data_rates.size() - 1};
+std::atomic<unsigned> rate_ok_streak{}, rate_fail_streak{};
+wifi_phy_rate_t configured_rate = WIFI_PHY_RATE_MCS0_LGI;
+
+bool apply_tx_rate(wifi_phy_rate_t desired) {
+    if (desired == configured_rate) return true;
+    // Wait for in-flight frames at the previous rate to avoid mixing control/data rates.
+    if (outstanding.load() != 0) return false;
+    wifi_tx_rate_config_t cfg{};
+    cfg.phymode = WIFI_PHY_MODE_HT20;
+    cfg.rate = desired;
+    if (esp_wifi_config_80211_tx(WIFI_IF_STA, &cfg) == ESP_OK) {
+        configured_rate = desired;
+        return true;
+    }
+    return false;
+}
 
 Peer* find_peer(const Mac& mac) {
     for (auto& p : peers) if (p.seen_us && p.mac == mac) return &p;
@@ -110,6 +140,7 @@ void note_action(const Action& action, const Rx& rx) {
         *peer = {};
     }
     peer->observe(action, rx.time, rx.rssi);
+    peers_dirty = true;
 }
 
 void note_ipv6(void*, const Mac& dst, const Mac& src, std::span<const uint8_t> ipv6) {
@@ -140,22 +171,40 @@ void capture(void* buffer, wifi_promiscuous_pkt_type_t type) {
 }
 
 esp_err_t queue_ipv6(const Mac& destination, std::span<const uint8_t> ipv6) {
-    if (ipv6.size() < 40 || ipv6.size() > tx_buffers.front().ipv6.size()) return ESP_ERR_INVALID_SIZE;
+    if (ipv6.size() < 40 || ipv6.size() > 1460) return ESP_ERR_INVALID_SIZE;
     auto& queue = destination[0] & 1 ? multicast : outgoing;
     auto* tx = queue.reserve();
     if (!tx) return ESP_ERR_NO_MEM;
     tx->destination = destination;
     tx->queued_us = esp_timer_get_time();
     tx->length = ipv6.size();
-    std::memcpy(tx->ipv6.data(), ipv6.data(), ipv6.size());
+    std::memcpy(tx->frame.data() + 40, ipv6.data(), ipv6.size());
     queue.publish();
+    if (radio_task) xTaskNotifyGive(radio_task);
     return ESP_OK;
 }
 
 void tx_done(const esp_80211_tx_info_t* info) {
     if (info && info->des_addr && !(info->des_addr[0] & 1)) {
-        if (info->tx_status == WIFI_SEND_SUCCESS) ++unicast_ok;
-        else ++unicast_failed;
+        if (info->tx_status == WIFI_SEND_SUCCESS) {
+            ++unicast_ok;
+            rate_fail_streak.store(0, std::memory_order_relaxed);
+            const unsigned ok = rate_ok_streak.fetch_add(1, std::memory_order_relaxed) + 1;
+            const unsigned idx = rate_index.load(std::memory_order_relaxed);
+            if (ok >= 64 && idx + 1 < data_rates.size()) {
+                rate_index.store(idx + 1, std::memory_order_relaxed);
+                rate_ok_streak.store(0, std::memory_order_relaxed);
+            }
+        } else {
+            ++unicast_failed;
+            rate_ok_streak.store(0, std::memory_order_relaxed);
+            const unsigned fail = rate_fail_streak.fetch_add(1, std::memory_order_relaxed) + 1;
+            const unsigned idx = rate_index.load(std::memory_order_relaxed);
+            if (fail >= 3 && idx > 0) {
+                rate_index.store(idx - 1, std::memory_order_relaxed);
+                rate_fail_streak.store(0, std::memory_order_relaxed);
+            }
+        }
     }
     // This is the sole user of the raw TX interface; all frame types hold a slot.
     outstanding.fetch_sub(1);
@@ -190,6 +239,7 @@ void maintain_peers(int64_t now) {
     signals = current;
     portEXIT_CRITICAL(&signal_lock);
     next_neighbors_us = now + 100'000;
+    peers_dirty = true;
 }
 
 void update_channel(uint8_t target, int64_t now) {
@@ -222,10 +272,18 @@ void radio_step() {
     auto now = esp_timer_get_time();
     if (now >= next_neighbors_us) maintain_peers(now);
     now = esp_timer_get_time();
+    if (const auto* tx = outgoing.front()) {
+        if (last_destination != tx->destination) peers_dirty = true;
+        last_destination = tx->destination;
+        destination_us = now;
+    }
+    const auto* dest = destination_us && now - destination_us < peer_lifetime_us
+                       ? find_peer(last_destination) : nullptr;
 #if CONFIG_AWDL_FORCE_MASTER
     const Peer* sync = nullptr;
 #else
-    const Peer* sync = select_sync(self, peers, now);
+    if (peers_dirty) cached_sync = select_sync(self, peers, now);
+    const Peer* sync = cached_sync;
 #endif
     const auto& clock = sync ? sync->clock : local_clock;
     const Mac next_sync = sync ? sync->mac : Mac{};
@@ -236,24 +294,57 @@ void radio_step() {
             AD_LOGI(LogModule::awdl, "AWDL synchronization expired");
         }
         sync_neighbor = next_sync;
+        peers_dirty = true;
     }
-    if (const auto* tx = outgoing.front()) {
-        last_destination = tx->destination;
-        destination_us = now;
-    }
-    const auto* dest = destination_us && now - destination_us < peer_lifetime_us
-                       ? find_peer(last_destination) : nullptr;
     // Use the synchronization neighbor's advertised multicast channel even
     // when unicast traffic most recently followed another neighbor's schedule.
     const bool group_window = multicast.front() && (!sync || clock.multicast_slot(sync->channels, now));
-    const Channels channels = local_channels(clock, sync, group_window ? nullptr : dest, now, fill_idle);
-    const auto window = radio_window(clock, channels, group_window ? nullptr : dest, now, pipeline_depth);
+    const Peer* sched_dest = group_window ? nullptr : dest;
+    const size_t cur_slot = clock.slot(now);
+    const Mac sched_mac = sched_dest ? sched_dest->mac : Mac{};
+    if (peers_dirty || cur_slot != cached_slot || sched_mac != cached_dest_mac) {
+        cached_channels = local_channels(clock, sync, sched_dest, now, fill_idle);
+        cached_slot = cur_slot;
+        cached_dest_mac = sched_mac;
+        peers_dirty = false;
+    }
+    const Channels& channels = cached_channels;
+    const auto window = radio_window(clock, channels, sched_dest, now, pipeline_depth);
     update_channel(window.channel, now);
     stats_channel_sync.store(channel | (sync ? 0x100u : 0u));
-    if (!radio_valid || window.channel != channel || now < ready_us || !window.can_send) return;
 
-    std::array<uint8_t, 1320> frame;
-    if (now >= advertise_us && outstanding.load() < pipeline_depth) {
+    auto arm_timer = [&](int64_t cur_now) {
+        if (!slot_timer) return;
+        const auto& active_clock = (sched_dest && sched_dest->fresh_schedule(cur_now)) ? sched_dest->clock : clock;
+        const int64_t phase = cur_now >= active_clock.origin_us ? (cur_now - active_clock.origin_us) % eaw_us : 0;
+        int64_t next_us = cur_now + (eaw_us - phase);
+        if (ready_us > cur_now && ready_us < next_us) next_us = ready_us;
+        if (advertise_us > cur_now && advertise_us < next_us) next_us = advertise_us;
+        if (next_neighbors_us > cur_now && next_neighbors_us < next_us) next_us = next_neighbors_us;
+        if (retry_us > cur_now && retry_us < next_us) next_us = retry_us;
+        // Wake shortly after a head guard expires when unicast packets are queued.
+        if (outgoing.front() && phase < guard_us) {
+            const int64_t open_us = cur_now + (guard_us - phase);
+            if (open_us < next_us) next_us = open_us;
+        }
+        const int64_t delay_us = std::clamp<int64_t>(next_us - cur_now, 1000, 20'000);
+        const int64_t target_us = cur_now + delay_us;
+        const int64_t armed_us = timer_deadline_us.load(std::memory_order_acquire);
+        if (armed_us == 0 || cur_now >= armed_us || target_us + 250 < armed_us) {
+            esp_timer_stop(slot_timer);
+            timer_deadline_us.store(target_us, std::memory_order_release);
+            esp_timer_start_once(slot_timer, static_cast<uint64_t>(delay_us));
+        }
+    };
+
+    if (!radio_valid || window.channel != channel || now < ready_us || !window.can_send) {
+        arm_timer(esp_timer_get_time());
+        return;
+    }
+
+    if (now >= advertise_us && outstanding.load() < pipeline_depth &&
+        apply_tx_rate(WIFI_PHY_RATE_MCS0_LGI)) {
+        std::array<uint8_t, 384> ad_frame;
         Election election{self, self, 0, 0, local_metric, local_metric, 0, true};
         if (sync) {
             election.master_addr = sync->election->master_addr;
@@ -265,10 +356,12 @@ void radio_step() {
         Advertisement ad{advertisements % 5 == 0 ? ActionKind::mif : ActionKind::psf,
                          self, clock.at(now), channels, election, static_cast<uint32_t>(now),
                          sequence, channel, {country[0], country[1]}};
-        const auto length = encode_action(ad, frame);
-        if (submit(std::span(frame).first(length))) {
+        const auto length = encode_action(ad, ad_frame);
+        if (submit(std::span(ad_frame).first(length))) {
             ++advertisements;
-            advertise_us = now + 25'000;
+            // Use the standard 110 TU (~100 ms) action interval once synced to cut
+            // rate-switch stalls during bulk transfers; stay at 25 ms while discovering.
+            advertise_us = now + (sync ? 100'000 : 25'000);
         }
     }
     for (size_t i = 0; i < window.tx_limit && outstanding.load() < window.tx_limit; ++i) {
@@ -276,23 +369,31 @@ void radio_step() {
         const bool send_group = group_window && multicast.front() &&
             (!sync || sync->clock.can_send(sync->channels, now, channel));
         auto& queue = send_group ? multicast : outgoing;
-        const auto* next = queue.front();
+        auto* next = queue.front();
         if (!next) break;
-        const auto& tx = *next;
+        auto& tx = *next;
         const auto* target_peer = find_peer(tx.destination);
         if (now - tx.queued_us >= peer_lifetime_us) {
             queue.pop();
             continue;
         }
         if (target_peer && target_peer->fresh_schedule(now) &&
-            !target_peer->clock.can_send(target_peer->channels, now, channel)) break;
-        const auto length = encode_data(tx.destination, self, std::span(tx.ipv6).first(tx.length),
-                                        sequence, data_sequence, frame);
+            !target_peer->clock.can_send(target_peer->channels, now, channel)) {
+            break;
+        }
+        const unsigned idx = rate_index.load(std::memory_order_relaxed);
+        const wifi_phy_rate_t desired_rate = send_group
+            ? WIFI_PHY_RATE_MCS0_LGI
+            : data_rates[channel <= 14 ? std::min<unsigned>(idx, 3) : idx];
+        if (!apply_tx_rate(desired_rate)) break;
+        const auto length = encode_data(tx.destination, self, std::span(tx.frame).subspan(40, tx.length),
+                                        sequence, data_sequence, tx.frame);
         if (!length) { queue.pop(); continue; }
-        if (!submit(std::span(frame).first(length))) break;
+        if (!submit(std::span(tx.frame).first(length))) break;
         ++data_sequence;
         queue.pop();
     }
+    arm_timer(esp_timer_get_time());
 }
 
 void run(void*) {
@@ -351,12 +452,14 @@ esp_err_t init() {
     if (xTaskCreate(run, "awdl_radio", 6144, nullptr, 19, &radio_task) != pdPASS) return ESP_ERR_NO_MEM;
     ESP_RETURN_ON_ERROR(esp_wifi_set_promiscuous(true), "awdl", "RX start");
     esp_timer_create_args_t timer_args{};
-    timer_args.callback = [](void*) { xTaskNotifyGive(radio_task); };
+    timer_args.callback = [](void*) {
+        timer_deadline_us.store(0, std::memory_order_release);
+        xTaskNotifyGive(radio_task);
+    };
     timer_args.name = "awdl slots";
     timer_args.skip_unhandled_events = true;
-    esp_timer_handle_t timer;
-    ESP_RETURN_ON_ERROR(esp_timer_create(&timer_args, &timer), "awdl", "Slot timer");
-    ESP_RETURN_ON_ERROR(esp_timer_start_periodic(timer, 1000), "awdl", "Slot clock");
+    ESP_RETURN_ON_ERROR(esp_timer_create(&timer_args, &slot_timer), "awdl", "Slot timer");
+    ESP_RETURN_ON_ERROR(esp_timer_start_once(slot_timer, 1000), "awdl", "Slot clock");
     health::set_radio_stats_reader(stats);
     return ESP_OK;
 }

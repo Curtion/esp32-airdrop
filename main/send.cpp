@@ -5,25 +5,30 @@
 #include "usb_transport.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstring>
 #include "esp_attr.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
 namespace bridge::send {
 namespace {
 
-constexpr uint32_t window = 64 * 1024, grant_step = 32 * 1024, block = 8 * 1024;
+// Each 16368-byte chunk + up to 10-byte HTTP/DVZip prefix + 2-byte CRLF fits
+// in one 16384-byte TLS record and is framed in-place with zero PSRAM memmove.
+constexpr uint32_t window = 64 * 1024, block = 16 * 1024 - 16, grant_step = block;
+constexpr size_t slot_headroom = 12, slot_stride = 16 * 1024, slot_count = 8;
 constexpr int64_t input_timeout_us = 15'000'000;
-EXT_RAM_BSS_ATTR std::array<uint8_t, 128 * 1024> ring;
-EXT_RAM_BSS_ATTR std::array<uint8_t, block + 16> chunk;
+EXT_RAM_BSS_ATTR std::array<std::array<uint8_t, slot_stride>, slot_count> slots;
 StaticSemaphore_t mutex_storage, ready_storage, data_storage;
 SemaphoreHandle_t mutex, ready, data;
 
 struct Slot {
     send_wire::Start start{};
-    uint32_t id{}, lease{}, received{}, allowed{}, end_crc{};
+    uint32_t id{}, lease{}, received{}, allowed{}, received_crc{}, end_crc{}, wake_at{};
     int64_t input_deadline{};
     Status failure = Status::ok;
     bool launched{}, ended{}, report_abort{};
@@ -72,37 +77,64 @@ bool grant(Job& job, uint32_t consumed) {
     return false;
 }
 
-// USB owns the ring head. The sole network worker owns its tail. The read
-// span remains reserved until TLS has consumed the encoded chunk. Only this
-// worker can grant credits to a successor, including across HELLO(OPEN).
-std::span<const uint8_t> next_block(Job& job, uint32_t consumed, uint32_t wanted) {
-    const auto offset = consumed % ring.size();
-    wanted = std::min<uint32_t>(wanted, ring.size() - offset);
+// USB owns the ring head. The sole network worker owns its tail. Each slot
+// holds up to `block` bytes starting at `slot_headroom`, so HTTP/DVZip framing
+// is written in-place without copying the payload.
+std::span<uint8_t> next_slot(Job& job, uint32_t consumed, uint32_t wanted) {
+    const uint32_t slot_idx = (consumed / block) % slot_count;
+    const uint32_t slot_off = consumed % block;
+    wanted = std::min<uint32_t>(wanted, block - slot_off);
     for (;;) {
         {
             Guard guard;
             if (slot.lease != job.lease || slot.failure != Status::ok) return {};
-            if (slot.received - consumed >= wanted) return std::span(ring).subspan(offset, wanted);
+            if (slot.received - consumed >= wanted) {
+                slot.wake_at = 0;
+                return std::span(slots[slot_idx]).subspan(slot_headroom + slot_off, wanted);
+            }
+            slot.wake_at = consumed + wanted;
         }
         xSemaphoreTake(data, pdMS_TO_TICKS(50));
     }
 }
 
-Status verify_end(Job& job, uint32_t crc) {
+Status verify_end(Job& job) {
     for (;;) {
         {
             Guard guard;
             if (slot.lease != job.lease || slot.failure != Status::ok) return Status::aborted;
-            if (slot.ended) return slot.end_crc == crc ? Status::ok : Status::crc_error;
+            if (slot.ended) return slot.end_crc == slot.received_crc ? Status::ok : Status::crc_error;
         }
         xSemaphoreTake(data, pdMS_TO_TICKS(50));
     }
 }
 
 bool write_chunk(tls::Connection& connection, std::span<const uint8_t> bytes) {
-    const size_t size = send_wire::stored_chunk(bytes, chunk);
+    static EXT_RAM_BSS_ATTR std::array<uint8_t, block + 16> fallback_chunk;
+    const size_t size = send_wire::stored_chunk(bytes, fallback_chunk);
     connection.set_timeout(15);
-    return size && connection.write(std::span(chunk).first(size));
+    return size && connection.write(std::span(fallback_chunk).first(size));
+}
+
+bool write_slot_inplace(tls::Connection& connection, std::span<uint8_t> payload) {
+    // Caller guarantees `payload` has `slot_headroom` (12) bytes before it and 2 bytes after it.
+    const uint32_t size = static_cast<uint32_t>(payload.size());
+    char hex[5];
+    const auto end = std::to_chars(hex, hex + sizeof(hex), size + 4, 16).ptr;
+    const size_t digits = static_cast<size_t>(end - hex);
+    const size_t prefix = digits + 6;
+    uint8_t* start = payload.data() - prefix;
+    std::memcpy(start, hex, digits);
+    start[digits] = '\r';
+    start[digits + 1] = '\n';
+    start[digits + 2] = 0x80;
+    start[digits + 3] = static_cast<uint8_t>(size >> 16);
+    start[digits + 4] = static_cast<uint8_t>(size >> 8);
+    start[digits + 5] = static_cast<uint8_t>(size);
+    payload.data()[size] = '\r';
+    payload.data()[size + 1] = '\n';
+    connection.set_timeout(15);
+    return connection.write(std::span<const uint8_t>(start, prefix + size + 2));
 }
 
 void finish_job(Job& job, Status result) {
@@ -168,23 +200,25 @@ Status Job::stream_archive(tls::Connection& connection) {
     const auto prefix = send_wire::cpio_prefix(start, metadata);
     if (!prefix) return Status::internal;
     if (!write_chunk(connection, std::span(metadata).first(prefix))) return Status::peer_unreachable;
-    uint32_t consumed = 0, last_report = 0, crc = 0;
+    uint32_t consumed = 0, last_report = 0;
     const auto drain_step = std::min(block, (start.file_size + 3) / 4);
     while (consumed < start.file_size) {
         const bool draining = start.file_size - last_report <= window;
         const uint32_t step = draining ? drain_step : grant_step;
         const uint32_t wanted = std::min({block, last_report + step - consumed, start.file_size - consumed});
-        const auto bytes = next_block(*this, consumed, wanted);
+        const auto bytes = next_slot(*this, consumed, wanted);
         if (bytes.empty()) return Status::aborted;
-        if (!write_chunk(connection, bytes)) return connection.timed_out() ? Status::timeout : Status::peer_unreachable;
-        crc = crc32(crc, bytes);
+        const bool inplace_ok = (consumed % block) + bytes.size() == block ||
+                                consumed + bytes.size() == start.file_size;
+        const bool ok = inplace_ok ? write_slot_inplace(connection, bytes) : write_chunk(connection, bytes);
+        if (!ok) return connection.timed_out() ? Status::timeout : Status::peer_unreachable;
         consumed += bytes.size();
         if (consumed - last_report == step || consumed == start.file_size) {
             if (!grant(*this, consumed)) return Status::aborted;
             last_report = consumed;
         }
     }
-    const Status result = verify_end(*this, crc);
+    const Status result = verify_end(*this);
     if (result != Status::ok) return result;
     const auto suffix = send_wire::cpio_suffix(start, metadata);
     if (!suffix) return Status::internal;
@@ -197,7 +231,8 @@ esp_err_t init() {
     mutex = xSemaphoreCreateMutexStatic(&mutex_storage);
     ready = xSemaphoreCreateBinaryStatic(&ready_storage);
     data = xSemaphoreCreateBinaryStatic(&data_storage);
-    return xTaskCreate(worker, "airdrop_send", 12 * 1024, nullptr, 4, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+    return xTaskCreateWithCaps(worker, "airdrop_send", 12 * 1024, nullptr, 4, nullptr,
+                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 Status reserve(Frame start) {
@@ -252,16 +287,25 @@ bool dispatch(Frame frame) {
             cancel_locked(Status::invalid_arg);
             return false;
         }
-        const size_t offset = slot.received % ring.size();
-        const size_t first = std::min(bytes.size(), ring.size() - offset);
-        std::memcpy(ring.data() + offset, bytes.data(), first);
-        std::memcpy(ring.data(), bytes.data() + first, bytes.size() - first);
+        size_t copied = 0;
+        while (copied < bytes.size()) {
+            const uint32_t pos = slot.received + static_cast<uint32_t>(copied);
+            const uint32_t slot_idx = (pos / block) % slot_count;
+            const uint32_t slot_off = pos % block;
+            const size_t part = std::min<size_t>(bytes.size() - copied, block - slot_off);
+            std::memcpy(slots[slot_idx].data() + slot_headroom + slot_off, bytes.data() + copied, part);
+            copied += part;
+        }
+        slot.received_crc = crc32_combine(slot.received_crc, frame.payload_crc, bytes.size());
         slot.received += bytes.size();
         // A full window can legitimately wait for wireless progress. After the
         // final byte, the host still owes SEND_END even if it keeps PINGing.
         const bool waiting_for_host = slot.received < slot.allowed || slot.received == slot.start.file_size;
         slot.input_deadline = waiting_for_host ? esp_timer_get_time() + input_timeout_us : 0;
-        xSemaphoreGive(data);
+        if (slot.wake_at && slot.received >= slot.wake_at) {
+            slot.wake_at = 0;
+            xSemaphoreGive(data);
+        }
     } else if (frame.type == Type::send_end) {
         if (slot.ended || bytes.size() != 12) {
             cancel_locked(Status::invalid_arg);

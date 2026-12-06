@@ -54,7 +54,7 @@ class Receiver:
             self._abort(Status.INVALID_ARG)
             return
         try:
-            self._file = tempfile.NamedTemporaryFile(prefix="airdrop-recv-", delete=False)
+            self._file = tempfile.NamedTemporaryFile(prefix="airdrop-recv-", buffering=65536, delete=False)
         except OSError:
             self._abort(Status.STORAGE_ERROR)
             return

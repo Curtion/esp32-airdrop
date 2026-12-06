@@ -55,9 +55,9 @@ bool number(std::string_view s, uint64_t& out, int base) {
 bool Reader::refill(const Callbacks* callbacks, int* error) {
     if (!pending_.empty()) return true;
     for (;;) {
-        const int size = read_(stream_, buffer_);
-        if (size > 0 && static_cast<size_t>(size) <= buffer_.size()) {
-            pending_ = std::span(buffer_).first(size);
+        const int size = read_(stream_, io_buffer_);
+        if (size > 0 && static_cast<size_t>(size) <= io_buffer_.size()) {
+            pending_ = io_buffer_.first(size);
             return true;
         }
         if (size >= 0 || !callbacks || !callbacks->retry ||

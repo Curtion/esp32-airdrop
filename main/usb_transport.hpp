@@ -18,5 +18,6 @@ std::size_t read(std::span<std::uint8_t> destination, TickType_t timeout);
 // Concurrent producers enqueue complete encoded frames. On timeout no bytes
 // from this frame have been published. A zero timeout is a nonblocking try.
 bool write_frame(std::span<const std::uint8_t> frame, TickType_t timeout);
+bool write_frame_parts(std::span<const std::uint8_t> head, std::span<const std::uint8_t> body, TickType_t timeout);
 
 }  // namespace bridge::usb

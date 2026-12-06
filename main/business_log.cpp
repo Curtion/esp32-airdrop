@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "esp_attr.h"
 #include "esp_timer.h"
 
 namespace bridge::business_log {
@@ -21,7 +22,7 @@ struct Record {
     uint16_t length;
 };
 
-std::array<Record, 16> queue;
+EXT_RAM_BSS_ATTR std::array<Record, 16> queue;
 uint32_t head, tail;
 std::atomic<LogLevel> threshold{LogLevel::off};
 std::atomic<uint32_t> generation{};
@@ -173,14 +174,21 @@ void flush() {
             portEXIT_CRITICAL(&queue_lock);
             break;
         }
-        entry = queue[tail++ % queue.size()];
+        entry = queue[tail % queue.size()];
         portEXIT_CRITICAL(&queue_lock);
 
         std::array<uint8_t, header_size + fields + max_text> bytes;
         const auto size = encode_frame({Type::log, 0, std::span(entry.bytes).first(entry.length)}, bytes);
-        if (!usb::write_frame(std::span(bytes).first(size), 0)) {
-            ++drop_count;
+        if (!usb::write_frame(std::span(bytes).first(size), pdMS_TO_TICKS(5))) {
+            // Keep the record queued across brief bulk-transfer writer contention;
+            // sustained backpressure still drops new records when the queue fills.
+            break;
         }
+        portENTER_CRITICAL(&queue_lock);
+        if (head != tail) {
+            ++tail;
+        }
+        portEXIT_CRITICAL(&queue_lock);
     }
 }
 

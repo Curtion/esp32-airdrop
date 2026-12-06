@@ -25,6 +25,7 @@ using Address = std::array<uint8_t, 16>;
 constexpr uint64_t archive_limit = 1ull << 30;
 constexpr int64_t reservation_us = 30'000'000;
 constexpr int64_t ack_timeout_us = 120'000'000;
+constexpr int64_t tail_flush_us = 50'000;
 enum class Phase {
     idle, ask, reserved, admitted, upload, draining_probe, waiting_probe, probe_verified,
     draining_end, waiting_ack, committed
@@ -33,7 +34,6 @@ enum class Phase {
 StaticSemaphore_t mutex_storage, space_storage, work_storage, result_storage;
 SemaphoreHandle_t mutex, space, work, result;
 EXT_RAM_BSS_ATTR std::array<uint8_t, 128 * 1024> ring;
-EXT_RAM_BSS_ATTR std::array<uint8_t, max_frame> wire;
 struct Slot {
     Phase phase{};
     uint32_t id{}, lease{};
@@ -41,6 +41,7 @@ struct Slot {
     bplist::AskMetadata metadata{};
     int64_t deadline{};
     int64_t ack_budget{ack_timeout_us};
+    int64_t last_append_us{};
     std::atomic_bool* cancelled{};
     size_t read{}, write{}, used{};
     std::array<uint8_t, 24> begin{};
@@ -48,7 +49,7 @@ struct Slot {
     bool began{}, incomplete{};
 };
 Slot slot;
-uint32_t session_generation, next_generation, last_id = 0x80000000;
+uint32_t session_generation, next_generation, last_id = 0x80000000, pumping_id;
 
 class Guard {
 public:
@@ -57,8 +58,9 @@ public:
 };
 
 bool send(Type type, uint32_t id, std::span<const uint8_t> payload, TickType_t timeout = 0) {
-    const size_t size = encode_frame({type, id, payload}, wire);
-    return size && usb::write_frame(std::span(wire).first(size), timeout);
+    std::array<uint8_t, header_size + 24> frame;
+    const size_t size = encode_frame({type, id, payload}, frame);
+    return size && usb::write_frame(std::span(frame).first(size), timeout);
 }
 
 struct PendingAbort {
@@ -123,41 +125,78 @@ bool start_upload(uint32_t id, uint64_t length) {
     return true;
 }
 
-// The sole consumer uses contiguous sections of the PSRAM ring. Tail and CRC
-// advance only after the entire frame has entered the USB driver's TX ring.
-bool pump() {
-    Guard guard;
-    // A stalled IN endpoint may free space long after cancellation. Publish
-    // the old terminal frame before admitting any bytes from the next job.
-    if (pending_abort.id && !send_abort(0)) return true;
-    if (slot.phase != Phase::upload && slot.phase != Phase::draining_probe &&
-        slot.phase != Phase::draining_end) return false;
-    if (!slot.began) {
-        if (!send(Type::recv_begin, slot.id, slot.begin)) return true;
-        slot.began = true;
+// The sole consumer uses contiguous sections of the PSRAM ring. CRC and USB
+// framing execute outside the slot mutex so HTTP/TLS decryption is never
+// stalled on USB writes, while blocking on USB TX space eliminates spin-wait retries.
+bool pump(bool& wait_flush) {
+    wait_flush = false;
+    uint32_t id = 0;
+    size_t read_pos = 0, count = 0;
+    {
+        Guard guard;
+        // A stalled IN endpoint may free space long after cancellation. Publish
+        // the old terminal frame before admitting any bytes from the next job.
+        if (pending_abort.id && !send_abort(0)) return true;
+        if (slot.phase != Phase::upload && slot.phase != Phase::draining_probe &&
+            slot.phase != Phase::draining_end) return false;
+        if (!slot.began) {
+            if (!send(Type::recv_begin, slot.id, slot.begin, pdMS_TO_TICKS(10))) return true;
+            slot.began = true;
+        }
+        const bool flush_tail = slot.phase != Phase::upload ||
+                                (slot.last_append_us && esp_timer_get_time() - slot.last_append_us >= tail_flush_us);
+        if (slot.used && (slot.used >= max_payload || flush_tail)) {
+            id = slot.id;
+            read_pos = slot.read;
+            count = std::min({max_payload, slot.used, ring.size() - slot.read});
+            pumping_id = id;
+        } else if (!slot.used && slot.phase != Phase::upload) {
+            const bool probe = slot.phase == Phase::draining_probe;
+            if (!send(probe ? Type::recv_probe : Type::recv_end, slot.id, slot.digest.summary(), pdMS_TO_TICKS(10)))
+                return true;
+            slot.phase = probe ? Phase::waiting_probe : Phase::waiting_ack;
+            slot.deadline = esp_timer_get_time() + slot.ack_budget;
+            return false;
+        } else {
+            wait_flush = slot.used > 0 && slot.phase == Phase::upload;
+            return false;
+        }
     }
-    if (slot.used) {
-        const size_t count = std::min({max_payload, slot.used, ring.size() - slot.read});
-        const auto bytes = std::span(ring).subspan(slot.read, count);
-        if (!send(Type::recv_data, slot.id, bytes)) return true;
-        slot.digest.append(bytes);
+
+    const auto bytes = std::span(ring).subspan(read_pos, count);
+    const uint32_t chunk_crc = crc32(0, bytes);
+    std::array<uint8_t, header_size> hdr;
+    const bool ok_hdr = encode_header(Type::recv_data, id, count, chunk_crc, hdr);
+    const bool wrote = ok_hdr && usb::write_frame_parts(hdr, bytes, pdMS_TO_TICKS(20));
+
+    Guard guard;
+    pumping_id = 0;
+    if (!wrote) {
+        xSemaphoreGive(space);
+        return true;
+    }
+    if (slot.id == id && (slot.phase == Phase::upload || slot.phase == Phase::draining_probe ||
+                          slot.phase == Phase::draining_end)) {
+        slot.digest.append_precomputed(count, chunk_crc);
         slot.read = (slot.read + count) % ring.size();
         slot.used -= count;
         xSemaphoreGive(space);
-        xSemaphoreGive(work);
-    } else if (slot.phase != Phase::upload) {
-        const bool probe = slot.phase == Phase::draining_probe;
-        if (!send(probe ? Type::recv_probe : Type::recv_end, slot.id, slot.digest.summary())) return true;
-        slot.phase = probe ? Phase::waiting_probe : Phase::waiting_ack;
-        slot.deadline = esp_timer_get_time() + slot.ack_budget;
+        if (slot.used >= max_payload || slot.phase != Phase::upload) {
+            xSemaphoreGive(work);
+        } else if (slot.used > 0) {
+            wait_flush = true;
+        }
+    } else {
+        xSemaphoreGive(space);
     }
     return false;
 }
 
 void usb_sender(void*) {
+    bool wait_flush = false;
     for (;;) {
-        xSemaphoreTake(work, portMAX_DELAY);
-        while (pump()) vTaskDelay(1);
+        xSemaphoreTake(work, wait_flush ? pdMS_TO_TICKS(50) : portMAX_DELAY);
+        while (pump(wait_flush)) vTaskDelay(1);
     }
 }
 
@@ -167,15 +206,19 @@ bool append(void* context, std::span<const uint8_t> bytes) {
         {
             Guard guard;
             if (slot.phase != Phase::upload || slot.id != id) return false;
-            const size_t count = std::min({bytes.size(), ring.size() - slot.used, ring.size() - slot.write});
-            if (count) {
-                std::memcpy(ring.data() + slot.write, bytes.data(), count);
-                slot.write = (slot.write + count) % ring.size();
-                slot.used += count;
-                slot.incomplete = false;
-                bytes = bytes.subspan(count);
-                xSemaphoreGive(work);
-                continue;
+            if (!pumping_id || pumping_id == id) {
+                const size_t count = std::min({bytes.size(), ring.size() - slot.used, ring.size() - slot.write});
+                if (count) {
+                    const bool was_empty = slot.used == 0;
+                    std::memcpy(ring.data() + slot.write, bytes.data(), count);
+                    slot.write = (slot.write + count) % ring.size();
+                    slot.used += count;
+                    slot.last_append_us = esp_timer_get_time();
+                    slot.incomplete = false;
+                    bytes = bytes.subspan(count);
+                    if (was_empty || slot.used >= max_payload) xSemaphoreGive(work);
+                    continue;
+                }
             }
         }
         xSemaphoreTake(space, pdMS_TO_TICKS(50));
@@ -257,7 +300,7 @@ esp_err_t init() {
     space = xSemaphoreCreateBinaryStatic(&space_storage);
     work = xSemaphoreCreateBinaryStatic(&work_storage);
     result = xSemaphoreCreateBinaryStatic(&result_storage);
-    return xTaskCreate(usb_sender, "receive_usb", 3584, nullptr, 4, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+    return xTaskCreate(usb_sender, "receive_usb", 3584, nullptr, 6, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 void open_session() {

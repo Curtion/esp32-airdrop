@@ -13,6 +13,7 @@ std::array<uint8_t, 24> receive_begin(const std::array<uint8_t, 16>& peer, uint1
 
 struct ArchiveDigest {
     void append(std::span<const uint8_t> bytes);
+    void append_precomputed(size_t count, uint32_t chunk_crc);
     std::array<uint8_t, 12> summary() const;
     std::optional<Status> ack_status(Type request, std::span<const uint8_t> ack) const;
 private:

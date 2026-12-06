@@ -16,7 +16,7 @@
 namespace bridge::awdl::net {
 namespace {
 
-constexpr size_t mtu = 1280;
+constexpr size_t mtu = 1460;
 constexpr size_t ipv6_header = 40;
 
 struct Driver {

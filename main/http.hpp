@@ -29,9 +29,10 @@ enum class BodyResult { failed, complete, verified };
 class Reader {
 public:
     template<typename Stream>
-    explicit Reader(Stream& stream) : stream_(&stream), read_([](void* s, std::span<uint8_t> out) {
-        return static_cast<Stream*>(s)->read(out);
-    }) {}
+    explicit Reader(Stream& stream, std::span<uint8_t> io_buffer = {})
+        : stream_(&stream),
+          read_([](void* s, std::span<uint8_t> out) { return static_cast<Stream*>(s)->read(out); }),
+          io_buffer_(io_buffer.empty() ? std::span<uint8_t>(buffer_) : io_buffer) {}
     Reader(const Reader&) = delete;
     Reader& operator=(const Reader&) = delete;
     bool request(Request& out);
@@ -63,6 +64,7 @@ private:
     void* stream_;
     int (*read_)(void*, std::span<uint8_t>);
     std::array<uint8_t, 1024> buffer_;
+    std::span<uint8_t> io_buffer_;
     std::array<char, 1024> line_;
     std::span<const uint8_t> pending_;
 };

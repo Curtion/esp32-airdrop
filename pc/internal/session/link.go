@@ -37,7 +37,7 @@ func (l *link) close() {
 func (l *link) read() {
 	defer close(l.events)
 	var parser wire.Decoder
-	buf := make([]byte, 8192)
+	buf := make([]byte, 32768)
 	for {
 		n, err := l.port.Read(buf)
 		for _, event := range parser.Feed(buf[:n]) {
@@ -73,6 +73,28 @@ func (l *link) write(f wire.Frame) error {
 // source frame cannot escape after TRANSFER_ABORT or GOODBYE.
 func (l *link) writeIf(f wire.Frame, before func() error) error {
 	return l.writeReserved(l.reserveWrite(), f, before)
+}
+
+func (l *link) writeRawIf(data []byte, before func() error) error {
+	slot := l.reserveWrite()
+	defer close(slot.done)
+	if slot.previous != nil {
+		select {
+		case <-slot.previous:
+		case <-l.done:
+			return io.ErrClosedPipe
+		}
+	}
+	if before != nil {
+		if err := before(); err != nil {
+			return err
+		}
+	}
+	n, err := l.port.Write(data)
+	if err == nil && n != len(data) {
+		return io.ErrShortWrite
+	}
+	return err
 }
 
 type writeSlot struct {
@@ -138,7 +160,7 @@ func handshake(ctx context.Context, traffic *traffic, ports serial.Transport, po
 	if err != nil {
 		return nil, info, err
 	}
-	l := &link{traffic: traffic, port: h, portName: port.Name, events: make(chan wire.Event, 32), done: make(chan struct{})}
+	l := &link{traffic: traffic, port: h, portName: port.Name, events: make(chan wire.Event, 256), done: make(chan struct{})}
 	stop := context.AfterFunc(ctx, l.close)
 	success := false
 	defer func() {

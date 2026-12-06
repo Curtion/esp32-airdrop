@@ -21,6 +21,10 @@ int main() {
     archive.append(part2);
     const std::array<uint8_t,12> end{9,0,0,0,0,0,0,0,0x26,0x39,0xf4,0xcb};
     assert(archive.summary() == end);
+    ArchiveDigest precomputed;
+    precomputed.append_precomputed(sizeof(part1), crc32(0, part1));
+    precomputed.append_precomputed(sizeof(part2), crc32(0, part2));
+    assert(precomputed.summary() == end);
     std::array<uint8_t,8> ack{0,0,2,0,0x26,0x39,0xf4,0xcb};
     assert(archive.ack_status(Type::recv_end, ack) == Status::ok);
     ack[0] = 1;

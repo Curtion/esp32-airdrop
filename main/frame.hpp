@@ -27,15 +27,20 @@ enum class Status : uint8_t {
 };
 
 uint32_t crc32(uint32_t previous, std::span<const uint8_t> bytes);
+uint32_t crc32_combine(uint32_t crc1, uint32_t crc2, size_t len2);
 
 struct Frame {
     Type type;
     uint32_t id;
     std::span<const uint8_t> payload;
+    uint32_t payload_crc = 0;
 };
 
 // Returns zero if the payload or destination violates the frame size limits.
 size_t encode_frame(Frame frame, std::span<uint8_t> destination);
+// Encodes a 16-byte header using a precomputed crc32(0, payload). Returns false on overflow.
+bool encode_header(Type type, uint32_t id, size_t payload_length, uint32_t payload_crc,
+                   std::array<uint8_t, header_size> &header);
 
 enum class DecodeResult { need_input, frame, invalid };
 
@@ -44,6 +49,10 @@ public:
     // Consumes input and also drains buffered frames when input is empty.
     // The returned payload view lives until the next call.
     DecodeResult next(std::span<const uint8_t> &input, Frame &frame);
+    // Direct-fill API: returns writable tail space so callers can read directly into buffer_.
+    std::span<uint8_t> prepare_append();
+    void commit(size_t count);
+    DecodeResult next_buffered(Frame &frame);
 
 private:
     std::array<uint8_t, max_frame> buffer_{};

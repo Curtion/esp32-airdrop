@@ -52,16 +52,30 @@ func checksum(prefix, payload []byte) uint32 {
 	return crc32.Update(crc32.ChecksumIEEE(prefix), crc32.IEEETable, payload)
 }
 
-func Encode(f Frame) ([]byte, error) {
+func AppendEncode(dst []byte, f Frame) ([]byte, error) {
 	if len(f.Payload) > MaxPayload {
-		return nil, errLength
+		return dst, errLength
 	}
-	b := make([]byte, headerSize+len(f.Payload))
+	start := len(dst)
+	need := headerSize + len(f.Payload)
+	if cap(dst)-start < need {
+		grown := make([]byte, start+need)
+		copy(grown, dst)
+		dst = grown
+	} else {
+		dst = dst[:start+need]
+	}
+	b := dst[start:]
 	copy(b, magic)
 	b[4] = f.Type
+	b[5] = 0
 	binary.LittleEndian.PutUint16(b[6:8], uint16(len(f.Payload)))
 	binary.LittleEndian.PutUint32(b[8:12], f.ID)
 	binary.LittleEndian.PutUint32(b[12:16], checksum(b[:12], f.Payload))
 	copy(b[headerSize:], f.Payload)
-	return b, nil
+	return dst, nil
+}
+
+func Encode(f Frame) ([]byte, error) {
+	return AppendEncode(nil, f)
 }

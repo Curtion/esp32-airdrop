@@ -27,7 +27,7 @@ uint16_t be16(View bytes, size_t at) {
 View ipv6_packet(View bytes) {
     if (bytes.size() < 40 || (bytes[0] >> 4) != 6) return {};
     const size_t length = 40u + be16(bytes, 4);
-    if (length > 1280 || length > bytes.size()) return {};
+    if (length > 1500 || length > bytes.size()) return {};
     return bytes.first(length);
 }
 
@@ -281,7 +281,8 @@ size_t encode_action(const Advertisement &ad, Buffer out) {
 size_t encode_data(const Mac &destination, const Mac &source, View ipv6,
                    uint16_t sequence, uint16_t data_sequence, Buffer out) {
     const auto packet = ipv6_packet(ipv6);
-    if (packet.empty() || packet.size() != ipv6.size() || out.size() < 40 + packet.size()) return 0;
+    if (packet.empty() || packet.size() != ipv6.size() || packet.size() > 1460 ||
+        out.size() < 40 + packet.size()) return 0;
     write_header(out, 0x08, destination, source, sequence);
     put(out, 24, llc);
     set_le16(out, 32, 0x0403);
@@ -289,7 +290,9 @@ size_t encode_data(const Mac &destination, const Mac &source, View ipv6,
     set_le16(out, 36, 0);
     out[38] = 0x86;
     out[39] = 0xdd;
-    put(out, 40, packet);
+    if (packet.data() != out.data() + 40) {
+        put(out, 40, packet);
+    }
     return 40 + packet.size();
 }
 

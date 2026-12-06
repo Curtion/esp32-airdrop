@@ -26,7 +26,7 @@ namespace {
 // All mutable state, timers and callbacks belong to the lwIP tcpip thread.
 constexpr uint16_t port = 5353;
 constexpr size_t max_dns = 1280 - 40 - 8;
-std::array<uint8_t, max_dns> incoming, outgoing;
+EXT_RAM_BSS_ATTR std::array<uint8_t, max_dns> incoming, outgoing;
 netif* iface;
 udp_pcb* socket;
 ip_addr_t group = IPADDR6_INIT_HOST(0xff020000, 0, 0, 0xfb);

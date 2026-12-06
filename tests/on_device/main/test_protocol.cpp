@@ -55,6 +55,27 @@ void test_v1_payload_limit() {
     TEST_ASSERT_TRUE(decoder.next(input, frame) == DecodeResult::frame);
     TEST_ASSERT_EQUAL_UINT(max_payload, frame.payload.size());
     TEST_ASSERT_EQUAL_UINT8_ARRAY(valid.data(), frame.payload.data(), max_payload);
+    TEST_ASSERT_EQUAL_HEX32(crc32(0, valid), frame.payload_crc);
+    std::array<uint8_t, header_size> hdr{};
+    TEST_ASSERT_TRUE(encode_header(Type::ping, 1, valid.size(), frame.payload_crc, hdr));
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(bytes.data(), hdr.data(), header_size);
+    // Exercise __wrap_memcpy across every 4x4 alignment pair and sizes spanning tail/loop boundaries.
+    void* (*volatile copy_fn)(void*, const void*, size_t) = std::memcpy;
+    alignas(4) uint8_t src_buf[160], dst_buf[160];
+    for (size_t i = 0; i < sizeof(src_buf); ++i) src_buf[i] = static_cast<uint8_t>((i * 53u + 7u) & 0xffu);
+    for (size_t sa = 0; sa < 4; ++sa) {
+        for (size_t da = 0; da < 4; ++da) {
+            for (size_t len : {size_t{0}, size_t{1}, size_t{3}, size_t{4}, size_t{7}, size_t{15},
+                               size_t{16}, size_t{17}, size_t{31}, size_t{64}, size_t{129}}) {
+                std::memset(dst_buf, 0xa5, sizeof(dst_buf));
+                void* const ret = copy_fn(dst_buf + da, src_buf + sa, len);
+                TEST_ASSERT_EQUAL_PTR(dst_buf + da, ret);
+                if (len) TEST_ASSERT_EQUAL_UINT8_ARRAY(src_buf + sa, dst_buf + da, len);
+                for (size_t i = 0; i < da; ++i) TEST_ASSERT_EQUAL_UINT8(0xa5, dst_buf[i]);
+                TEST_ASSERT_EQUAL_UINT8(0xa5, dst_buf[da + len]);
+            }
+        }
+    }
 }
 
 void test_owl_election_order_and_loop_rejection() {

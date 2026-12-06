@@ -57,7 +57,10 @@ struct Element {
 
 static_assert(sizeof(Element) == 16);
 constexpr uint32_t polynomial = 0xe1000000;
-static Element multiples[256];
+static DRAM_ATTR Element multiples[256];
+static DRAM_ATTR Element multiples_x8[256];
+static uint8_t cached_key[32];
+static uint8_t cached_key_bytes;
 static bool have_subkey;
 
 uint32_t read_word(const uint8_t* bytes) {
@@ -69,6 +72,24 @@ uint32_t read_word(const uint8_t* bytes) {
 Element read_element(const uint8_t* block) {
     return {read_word(block), read_word(block + 4), read_word(block + 8), read_word(block + 12)};
 }
+
+constexpr auto make_reduction_table() {
+    std::array<uint32_t, 256> table{};
+    for (unsigned i = 0; i < table.size(); ++i) {
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            if (i & (1u << bit)) table[i] ^= polynomial >> (7 - bit);
+        }
+    }
+    return table;
+}
+
+static DRAM_ATTR constexpr auto reduction = make_reduction_table();
+static_assert([] {
+    for (uint32_t v : reduction) {
+        if (v & 0x1ffffu) return false;
+    }
+    return true;
+}(), "16-bit shift relies on reduction entries occupying only bits 31..17");
 
 void prepare_table(Element h) {
     // Entry 128 is H itself. Publish the new table under the same lock that protects its users.
@@ -83,53 +104,73 @@ void prepare_table(Element h) {
     for (unsigned i = 2; i <= 128; i <<= 1) {
         for (unsigned j = 1; j < i; ++j) multiples[i + j] = multiples[i] ^ multiples[j];
     }
+    for (unsigned i = 0; i < 256; ++i) {
+        const auto p = multiples[i];
+        multiples_x8[i] = {(p.a >> 8) ^ reduction[p.d & 0xff], (p.b >> 8) | (p.a << 24),
+                           (p.c >> 8) | (p.b << 24), (p.d >> 8) | (p.c << 24)};
+    }
     have_subkey = true;
 }
 
-constexpr auto make_reduction_table() {
-    std::array<uint32_t, 256> table{};
-    for (unsigned i = 0; i < table.size(); ++i) {
-        for (unsigned bit = 0; bit < 8; ++bit) {
-            if (i & (1u << bit)) table[i] ^= polynomial >> (7 - bit);
-        }
-    }
-    return table;
+[[gnu::always_inline]] inline void ghash_step2(uint32_t& za, uint32_t& zb, uint32_t& zc, uint32_t& zd,
+                                               uint32_t lo_byte, uint32_t hi_byte) {
+    const uint32_t r0 = zd & 0xffu;
+    const uint32_t r1 = (zd >> 8) & 0xffu;
+    const uint32_t red = reduction[r1] ^ (reduction[r0] >> 8);
+    zd = (zd >> 16) | (zc << 16);
+    zc = (zc >> 16) | (zb << 16);
+    zb = (zb >> 16) | (za << 16);
+    za = (za >> 16) ^ red;
+    const Element& t1 = multiples_x8[lo_byte];
+    const Element& t0 = multiples[hi_byte];
+    za ^= t1.a ^ t0.a;
+    zb ^= t1.b ^ t0.b;
+    zc ^= t1.c ^ t0.c;
+    zd ^= t1.d ^ t0.d;
 }
 
-static DRAM_ATTR constexpr auto reduction = make_reduction_table();
-
-inline Element multiply_byte(Element z, uint32_t byte) {
-    const Element shifted{(z.a >> 8) ^ reduction[z.d & 0xff], (z.b >> 8) | (z.a << 24),
-                          (z.c >> 8) | (z.b << 24), (z.d >> 8) | (z.c << 24)};
-    return shifted ^ multiples[byte & 0xff];
+[[gnu::noinline]] Element IRAM_ATTR multiply(Element y) {
+    const Element& i1 = multiples_x8[y.d & 0xffu];
+    const Element& i0 = multiples[(y.d >> 8) & 0xffu];
+    uint32_t za = i1.a ^ i0.a;
+    uint32_t zb = i1.b ^ i0.b;
+    uint32_t zc = i1.c ^ i0.c;
+    uint32_t zd = i1.d ^ i0.d;
+    ghash_step2(za, zb, zc, zd, (y.d >> 16) & 0xffu, y.d >> 24);
+    ghash_step2(za, zb, zc, zd, y.c & 0xffu, (y.c >> 8) & 0xffu);
+    ghash_step2(za, zb, zc, zd, (y.c >> 16) & 0xffu, y.c >> 24);
+    ghash_step2(za, zb, zc, zd, y.b & 0xffu, (y.b >> 8) & 0xffu);
+    ghash_step2(za, zb, zc, zd, (y.b >> 16) & 0xffu, y.b >> 24);
+    ghash_step2(za, zb, zc, zd, y.a & 0xffu, (y.a >> 8) & 0xffu);
+    ghash_step2(za, zb, zc, zd, (y.a >> 16) & 0xffu, y.a >> 24);
+    return {za, zb, zc, zd};
 }
 
-[[gnu::always_inline]] inline Element multiply_word(Element z, uint32_t word) {
-    z = multiply_byte(z, word);
-    z = multiply_byte(z, word >> 8);
-    z = multiply_byte(z, word >> 16);
-    return multiply_byte(z, word >> 24);
-}
-
-Element multiply(Element y) {
-    auto z = multiples[y.d & 0xff];
-    z = multiply_byte(z, y.d >> 8);
-    z = multiply_byte(z, y.d >> 16);
-    z = multiply_byte(z, y.d >> 24);
-    z = multiply_word(z, y.c);
-    z = multiply_word(z, y.b);
-    return multiply_word(z, y.a);
-}
-
-void hash_padded(Element& state, const uint8_t* data, size_t size) {
-    while (size >= 16) {
-        state = multiply(state ^ read_element(data));
+void IRAM_ATTR hash_padded(Element& state, const uint8_t* data, size_t size) {
+    uint32_t sa = state.a, sb = state.b, sc = state.c, sd = state.d;
+    const uint8_t* const end = data + (size & ~size_t{15});
+    while (data < end) {
+        const Element& i1 = multiples_x8[(sd & 0xffu) ^ data[15]];
+        const Element& i0 = multiples[((sd >> 8) & 0xffu) ^ data[14]];
+        uint32_t za = i1.a ^ i0.a;
+        uint32_t zb = i1.b ^ i0.b;
+        uint32_t zc = i1.c ^ i0.c;
+        uint32_t zd = i1.d ^ i0.d;
+        ghash_step2(za, zb, zc, zd, ((sd >> 16) & 0xffu) ^ data[13], (sd >> 24) ^ data[12]);
+        ghash_step2(za, zb, zc, zd, (sc & 0xffu) ^ data[11], ((sc >> 8) & 0xffu) ^ data[10]);
+        ghash_step2(za, zb, zc, zd, ((sc >> 16) & 0xffu) ^ data[9], (sc >> 24) ^ data[8]);
+        ghash_step2(za, zb, zc, zd, (sb & 0xffu) ^ data[7], ((sb >> 8) & 0xffu) ^ data[6]);
+        ghash_step2(za, zb, zc, zd, ((sb >> 16) & 0xffu) ^ data[5], (sb >> 24) ^ data[4]);
+        ghash_step2(za, zb, zc, zd, (sa & 0xffu) ^ data[3], ((sa >> 8) & 0xffu) ^ data[2]);
+        ghash_step2(za, zb, zc, zd, ((sa >> 16) & 0xffu) ^ data[1], (sa >> 24) ^ data[0]);
+        sa = za; sb = zb; sc = zc; sd = zd;
         data += 16;
-        size -= 16;
     }
-    if (size) {
+    state = {sa, sb, sc, sd};
+    const size_t rem = size & 15u;
+    if (rem) {
         uint8_t tail[16]{};
-        std::memcpy(tail, data, size);
+        std::memcpy(tail, data, rem);
         state = multiply(state ^ read_element(tail));
     }
 }
@@ -152,9 +193,15 @@ int crypt_record(esp_aes_context& aes, int mode, size_t size, const uint8_t* iv,
                  uint8_t* tag, size_t tag_len) {
     ChunkLock lock;
     Record r;
-    int rc = esp_aes_crypt_ecb(&aes, ESP_AES_ENCRYPT, r.h, r.h);
-    if (rc != 0) return rc;
-    prepare_table(read_element(r.h));
+    int rc = 0;
+    if (!have_subkey || cached_key_bytes != aes.key_bytes ||
+        mbedtls_ct_memcmp(cached_key, aes.key, aes.key_bytes) != 0) {
+        rc = esp_aes_crypt_ecb(&aes, ESP_AES_ENCRYPT, r.h, r.h);
+        if (rc != 0) return rc;
+        prepare_table(read_element(r.h));
+        std::memcpy(cached_key, aes.key, aes.key_bytes);
+        cached_key_bytes = aes.key_bytes;
+    }
     std::memcpy(r.counter, iv, 12);
     r.counter[15] = 1;
     rc = esp_aes_crypt_ecb(&aes, ESP_AES_ENCRYPT, r.counter, r.mask);

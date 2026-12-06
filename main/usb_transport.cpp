@@ -33,7 +33,7 @@ struct Ring {
 
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 Ring<4096> rx;
-Ring<8192> tx;  // A complete v1 frame (16 + 4096 bytes) fits before publication.
+Ring<16384> tx;  // Holds nearly four full 4112-byte v1 frames for bubble-free USB IN streaming.
 StaticSemaphore_t rx_event_storage, tx_event_storage, writer_storage;
 SemaphoreHandle_t rx_event, tx_event, writer;
 intr_handle_t interrupt_handle;
@@ -51,17 +51,36 @@ void IRAM_ATTR receive_packet(BaseType_t& woken)
         // subsequent OUT transactions until the reader makes room.
         usb_serial_jtag_ll_disable_intr_mask(rx_irq);
         rx_paused.store(true, std::memory_order_release);
+        xSemaphoreGiveFromISR(rx_event, &woken);
         return;
     }
 
     usb_serial_jtag_ll_clr_intsts_mask(rx_irq);
     const std::uint32_t count = USB_SERIAL_JTAG.out_ep1_st.out_ep1_rec_data_cnt;
     const auto received = std::min(count, packet_size);
-    for (std::uint32_t i = 0; i < received; ++i) {
-        rx.bytes[(head + i) & rx.mask] = USB_SERIAL_JTAG.ep1.val;
+    const auto slot = head & rx.mask;
+    if (slot + received <= rx.capacity) {
+        auto* dst = rx.bytes + slot;
+        volatile auto* ep1 = &USB_SERIAL_JTAG.ep1.val;
+        std::uint32_t i = 0;
+        for (; i + 8 <= received; i += 8) {
+            dst[i] = *ep1; dst[i + 1] = *ep1; dst[i + 2] = *ep1; dst[i + 3] = *ep1;
+            dst[i + 4] = *ep1; dst[i + 5] = *ep1; dst[i + 6] = *ep1; dst[i + 7] = *ep1;
+        }
+        for (; i < received; ++i) {
+            dst[i] = *ep1;
+        }
+    } else {
+        volatile auto* ep1 = &USB_SERIAL_JTAG.ep1.val;
+        for (std::uint32_t i = 0; i < received; ++i) {
+            rx.bytes[(head + i) & rx.mask] = *ep1;
+        }
     }
-    rx.head.store(head + received, std::memory_order_release);
-    if (head == tail && received != 0) {
+    const auto next_head = head + received;
+    rx.head.store(next_head, std::memory_order_release);
+    // Wake immediately on short packets (control frames & end-of-frame) or once
+    // 1 KiB accumulates, cutting bulk-stream task wakeups by 16x while keeping 3 KiB headroom.
+    if (received < packet_size || (next_head - tail >= 1024 && head - tail < 1024)) {
         xSemaphoreGiveFromISR(rx_event, &woken);
     }
 }
@@ -88,10 +107,28 @@ void IRAM_ATTR transmit_packet(BaseType_t& woken)
     }
 
     usb_serial_jtag_ll_clr_intsts_mask(tx_irq);
-    for (std::uint32_t i = 0; i < count; ++i) {
-        USB_SERIAL_JTAG.ep1.val = tx.bytes[(tail + i) & tx.mask];
+    const auto slot = tail & tx.mask;
+    if (slot + count <= tx.capacity) {
+        const auto* src = tx.bytes + slot;
+        volatile auto* ep1 = &USB_SERIAL_JTAG.ep1.val;
+        std::uint32_t i = 0;
+        for (; i + 8 <= count; i += 8) {
+            *ep1 = src[i]; *ep1 = src[i + 1]; *ep1 = src[i + 2]; *ep1 = src[i + 3];
+            *ep1 = src[i + 4]; *ep1 = src[i + 5]; *ep1 = src[i + 6]; *ep1 = src[i + 7];
+        }
+        for (; i < count; ++i) {
+            *ep1 = src[i];
+        }
+    } else {
+        volatile auto* ep1 = &USB_SERIAL_JTAG.ep1.val;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            *ep1 = tx.bytes[(tail + i) & tx.mask];
+        }
     }
-    usb_serial_jtag_ll_txfifo_flush();
+    // Hardware auto-flushes full 64-byte packets; flush explicitly only for short packets.
+    if (count < packet_size) {
+        usb_serial_jtag_ll_txfifo_flush();
+    }
     last_packet_full = count == packet_size;
     tx.tail.store(tail + count, std::memory_order_release);
     const auto wanted = tx_wait_size.load(std::memory_order_relaxed);
@@ -159,7 +196,8 @@ esp_err_t init()
         usb_serial_jtag_ll_txfifo_flush();
     }
     // FreeRTOS semaphore calls can be in flash. Mask this ISR during flash ops.
-    const auto result = esp_intr_alloc(ETS_USB_SERIAL_JTAG_INTR_SOURCE, ESP_INTR_FLAG_LEVEL1,
+    // Level 3 preempts Wi-Fi/DMA Level 1 interrupts so the 64-byte EP1 FIFO stays fed.
+    const auto result = esp_intr_alloc(ETS_USB_SERIAL_JTAG_INTR_SOURCE, ESP_INTR_FLAG_LEVEL3,
                                        handle_interrupt, nullptr, &interrupt_handle);
     if (result == ESP_OK) {
         enable_irq(rx_irq);
@@ -176,10 +214,14 @@ std::size_t read(std::span<std::uint8_t> destination, TickType_t timeout)
     const auto tail = rx.tail.load(std::memory_order_relaxed);
     auto head = rx.head.load(std::memory_order_acquire);
     while (tail == head) {
-        if (!deadline.take(rx_event)) {
-            return 0;
-        }
+        const bool taken = deadline.take(rx_event);
         head = rx.head.load(std::memory_order_acquire);
+        if (!taken) {
+            if (tail == head) {
+                return 0;
+            }
+            break;
+        }
     }
     const auto count = std::min<std::size_t>(head - tail, destination.size());
     const auto slot = tail & rx.mask;
@@ -194,9 +236,11 @@ std::size_t read(std::span<std::uint8_t> destination, TickType_t timeout)
     return count;
 }
 
-bool write_frame(std::span<const std::uint8_t> frame, TickType_t timeout)
+bool write_frame_parts(std::span<const std::uint8_t> head_part, std::span<const std::uint8_t> body_part,
+                       TickType_t timeout)
 {
-    if (!interrupt_handle || frame.empty() || frame.size() > tx.capacity) {
+    const std::size_t total = head_part.size() + body_part.size();
+    if (!interrupt_handle || total == 0 || total > tx.capacity) {
         return false;
     }
     Deadline deadline(timeout);
@@ -204,7 +248,7 @@ bool write_frame(std::span<const std::uint8_t> frame, TickType_t timeout)
         return false;
     }
     const auto head = tx.head.load(std::memory_order_relaxed);
-    const auto size = static_cast<std::uint32_t>(frame.size());
+    const auto size = static_cast<std::uint32_t>(total);
     // Publish the wake threshold before testing free space, so an interrupt
     // between the test and blocking cannot lose the wakeup.
     tx_wait_size.store(size, std::memory_order_relaxed);
@@ -216,14 +260,27 @@ bool write_frame(std::span<const std::uint8_t> frame, TickType_t timeout)
         }
     }
     tx_wait_size.store(0, std::memory_order_relaxed);
-    const auto slot = head & tx.mask;
-    const auto first = std::min(size, tx.capacity - slot);
-    std::memcpy(tx.bytes + slot, frame.data(), first);
-    std::memcpy(tx.bytes, frame.data() + first, size - first);
-    tx.head.store(head + size, std::memory_order_release);
+    auto copy_into = [](std::uint32_t pos, std::span<const std::uint8_t> src) {
+        if (src.empty()) return pos;
+        const auto slot = pos & tx.mask;
+        const auto len = static_cast<std::uint32_t>(src.size());
+        const auto first = std::min(len, tx.capacity - slot);
+        std::memcpy(tx.bytes + slot, src.data(), first);
+        if (len > first) {
+            std::memcpy(tx.bytes, src.data() + first, len - first);
+        }
+        return pos + len;
+    };
+    const auto next = copy_into(copy_into(head, head_part), body_part);
+    tx.head.store(next, std::memory_order_release);
     enable_irq(tx_irq);
     xSemaphoreGive(writer);
     return true;
+}
+
+bool write_frame(std::span<const std::uint8_t> frame, TickType_t timeout)
+{
+    return write_frame_parts(frame, {}, timeout);
 }
 
 }  // namespace bridge::usb

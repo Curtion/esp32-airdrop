@@ -34,6 +34,11 @@ void ArchiveDigest::append(std::span<const uint8_t> bytes) {
     checksum_ = crc32(checksum_, bytes);
 }
 
+void ArchiveDigest::append_precomputed(size_t count, uint32_t chunk_crc) {
+    count_ += count;
+    checksum_ = crc32_combine(checksum_, chunk_crc, count);
+}
+
 std::array<uint8_t, 12> ArchiveDigest::summary() const {
     std::array<uint8_t, 12> bytes{};
     put(std::span(bytes), count_);

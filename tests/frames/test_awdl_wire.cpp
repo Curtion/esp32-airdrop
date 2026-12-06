@@ -166,11 +166,16 @@ void encapsulates_ipv6_for_public_raw_non_qos_tx() {
     assert(std::ranges::equal(std::span(out).first(plain_data.size()), plain_data));
     assert(encode_data(local, apple, ipv6, 0, 0, std::span(out).first(plain_data.size()-1)) == 0);
     assert(encode_data(local, apple, ipv6.first(47), 0, 0, out) == 0);
-    Bytes mtu(1281);
+    // In-place encoding when the IPv6 payload already sits at out + 40.
+    std::array<uint8_t, 1500> inplace{};
+    std::copy(ipv6.begin(), ipv6.end(), inplace.begin() + 40);
+    assert(encode_data(local, apple, std::span(inplace).subspan(40, ipv6.size()), 0xf123, 0xabcd, inplace) == plain_data.size());
+    assert(std::ranges::equal(std::span(inplace).first(plain_data.size()), plain_data));
+    Bytes mtu(1461);
     mtu[0] = 0x60;
-    mtu[4] = 4;
-    mtu[5] = 0xd8;  // 1280 including IPv6 header
-    assert(encode_data(local, apple, std::span(mtu).first(1280), 0, 0, out) == 1320);
+    mtu[4] = 0x05;
+    mtu[5] = 0x8c;  // 1460 including IPv6 header (40 + 1420)
+    assert(encode_data(local, apple, std::span(mtu).first(1460), 0, 0, out) == 1500);
     ++mtu[5];
     assert(encode_data(local, apple, mtu, 0, 0, out) == 0);
 }

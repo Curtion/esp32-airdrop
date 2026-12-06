@@ -9,7 +9,10 @@
 #include <cerrno>
 #include <cstring>
 
+#include "esp_attr.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
@@ -20,12 +23,13 @@ namespace {
 constexpr size_t worker_count = 2;
 constexpr size_t max_discover_body = 64 * 1024;
 constexpr unsigned port = 8770;
+EXT_RAM_BSS_ATTR std::array<std::array<uint8_t, 16384>, worker_count> io_buffers;
 QueueHandle_t connections;
 int listener;
 
-void serve(tls::Connection& connection, const std::array<uint8_t, 16>& peer) {
+void serve(tls::Connection& connection, const std::array<uint8_t, 16>& peer, std::span<uint8_t> io_buffer) {
     uint32_t generation{};
-    http::Reader reader(connection);
+    http::Reader reader(connection, io_buffer);
     http::Request request;
     while (reader.request(request)) {
         if (!request.post) {
@@ -55,7 +59,8 @@ void serve(tls::Connection& connection, const std::array<uint8_t, 16>& peer) {
     }
 }
 
-void worker(void*) {
+void worker(void* arg) {
+    const auto index = reinterpret_cast<uintptr_t>(arg);
     int fd;
     for (;;) {
         if (xQueueReceive(connections, &fd, portMAX_DELAY) != pdTRUE) continue;
@@ -70,7 +75,7 @@ void worker(void*) {
         if (getpeername(fd, reinterpret_cast<sockaddr*>(&remote), &size) != 0) continue;
         std::array<uint8_t, 16> peer{};
         std::memcpy(peer.data(), &remote.sin6_addr, peer.size());
-        serve(connection, peer);
+        serve(connection, peer, io_buffers[index]);
         connection.finish();
     }
 }
@@ -112,10 +117,13 @@ esp_err_t init() {
     if (connections) {
         size_t i = 0;
         for (; i < worker_count; ++i) {
-            if (xTaskCreate(worker, "airdrop_http", 12 * 1024, nullptr, 5, &workers[i]) != pdPASS) break;
+            if (xTaskCreateWithCaps(worker, "airdrop_http", 12 * 1024,
+                                    reinterpret_cast<void*>(static_cast<uintptr_t>(i)), 5, &workers[i],
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) break;
         }
         if (i == worker_count &&
-            xTaskCreate(accept_connections, "airdrop_accept", 3072, nullptr, 5, nullptr) == pdPASS) {
+            xTaskCreateWithCaps(accept_connections, "airdrop_accept", 3072, nullptr, 5, nullptr,
+                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
             AD_LOGI(LogModule::airdrop, "TLS listening on AWDL port %u", port);
             return ESP_OK;
         }

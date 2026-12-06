@@ -115,13 +115,24 @@ class Sender:
             with self._lock:
                 if self.transfer_id != transfer_id or self._cancel_id == transfer_id or self.sent >= self._allow:
                     return
-                length = min(MAX_PAYLOAD, self._allow - self.sent)
-                data = self._file.read(length)
-                if len(data) != length:
-                    raise OSError("source file shortened during send")
-                self.bridge.send_data(transfer_id, data)
-                self.sent += length
-                self._crc = zlib.crc32(data, self._crc)
+                batch_limit = 4 * MAX_PAYLOAD if getattr(self.bridge, "batches_send_data", False) else MAX_PAYLOAD
+                budget = min(batch_limit, self._allow - self.sent)
+                chunks = []
+                while budget > 0:
+                    length = min(MAX_PAYLOAD, budget)
+                    data = self._file.read(length)
+                    if len(data) != length:
+                        raise OSError("source file shortened during send")
+                    chunks.append(data)
+                    budget -= length
+                if len(chunks) == 1 or not hasattr(self.bridge, "send_data_batch"):
+                    for data in chunks:
+                        self.bridge.send_data(transfer_id, data)
+                else:
+                    self.bridge.send_data_batch(transfer_id, chunks)
+                for data in chunks:
+                    self.sent += len(data)
+                    self._crc = zlib.crc32(data, self._crc)
                 if self.sent == self.size and self._cancel_id != transfer_id:
                     self.bridge.send_end(transfer_id, self.sent, self._crc)
                     self._release_file()
