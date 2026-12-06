@@ -3,8 +3,6 @@ package desktop_test
 import (
 	"bytes"
 	"image/color"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -122,9 +120,6 @@ func TestRefreshEmptyListAndRequestNewNames(t *testing.T) {
 	if err := tt.Click("更多刷新选项"); err != nil {
 		t.Fatal(err)
 	}
-	if dir := os.Getenv("AIRDROP_VISUAL_DIR"); dir != "" {
-		saveVisualPNG(t, filepath.Join(dir, "refresh-menu.png"), tt.Image())
-	}
 	if err := tt.ChooseMenuItem("更新名称"); err != nil {
 		t.Fatal(err)
 	}
@@ -137,11 +132,6 @@ func TestRefreshEmptyListAndRequestNewNames(t *testing.T) {
 	}
 	// Only the legacy AirDrop peer gets a per-row name spinner, not the PREPAIR-only peer.
 	waitBusy(t, c, tt, "向 Mac 发文件", true)
-	if dir := os.Getenv("AIRDROP_VISUAL_DIR"); dir != "" {
-		tt.Advance(250 * time.Millisecond)
-		tt.Frame()
-		saveVisualPNG(t, filepath.Join(dir, "refresh-names.png"), tt.Image())
-	}
 	if info, ok := tt.Access("向 未命名苹果设备 (AB:CD) 发文件"); !ok || info.Busy {
 		t.Fatalf("PREPAIR-only peer should not show a name lookup spinner: ok=%v info=%+v", ok, info)
 	}
@@ -194,11 +184,6 @@ func TestRefreshErrorsShowToastPreserveNearbyDevicesAndAllowRetry(t *testing.T) 
 		t.Fatal(err)
 	}
 	waitText(t, c, tt, "传输结束后", "Mac", "1 台")
-	if dir := os.Getenv("AIRDROP_VISUAL_DIR"); dir != "" {
-		tt.Advance(250 * time.Millisecond)
-		tt.Frame()
-		saveVisualPNG(t, filepath.Join(dir, "refresh-toast.png"), tt.Image())
-	}
 	// Error Toast must not shift the main section heading vertically.
 	if headerAfter, _ := tt.Find("附近苹果设备"); headerAfter != headerBefore {
 		t.Fatalf("error toast shifted heading from %v to %v", headerBefore, headerAfter)
@@ -276,5 +261,36 @@ func TestManualRefreshHighlightsUpdatedRowBorderAndAllowsEmptyNameRefresh(t *tes
 	settled := tt.Image().RGBAAt(int(row.X), int(row.Y+row.H/2))
 	if settled != normalBorder {
 		t.Fatalf("border did not settle back to normal hairline: got %v want %v", settled, normalBorder)
+	}
+
+	// Starting a transfer mid-flash clears the highlight immediately.
+	if err := tt.Click("更多刷新选项"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("更新名称"); err != nil {
+		t.Fatal(err)
+	}
+	req = waitRefresh(t, b, 1)
+	if err := b.Emit(wire.Frame{Type: wire.CmdAck, ID: req.ID, Payload: []byte{0, 0}}); err != nil {
+		t.Fatal(err)
+	}
+	waitBusy(t, c, tt, "向 书房 Mac 发文件", true)
+	renamed := "书房 MacBook"
+	if err := b.Emit(wire.Frame{Type: wire.PeerList, Payload: append([]byte{1, 2, 3, 4, 5, 6, 7, 216, 1, byte(len(renamed))}, renamed...)}); err != nil {
+		t.Fatal(err)
+	}
+	waitText(t, c, tt, renamed)
+	var begin [24]byte
+	copy(begin[:6], []byte{2, 3, 4, 5, 6, 7})
+	if err := b.Emit(wire.Frame{Type: wire.RecvBegin, ID: 0x80000001, Payload: begin[:]}); err != nil {
+		t.Fatal(err)
+	}
+	waitText(t, c, tt, "正在接收")
+	row, ok = tt.Find("向 书房 MacBook 发文件")
+	if !ok {
+		t.Fatal("missing peer row during receive")
+	}
+	if border := tt.Image().RGBAAt(int(row.X), int(row.Y+row.H/2)); border != normalBorder {
+		t.Fatalf("transfer start did not clear highlight flash: got %v want %v", border, normalBorder)
 	}
 }

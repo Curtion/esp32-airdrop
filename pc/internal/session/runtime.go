@@ -40,16 +40,9 @@ type runtime struct {
 	txAckDeadline   <-chan time.Time
 	rxEvents        chan receiveReply
 	rxWorkers       sync.WaitGroup
-	rateTime        time.Time
-	rateBytes       uint64
-	peerRequest      uint32
-	refreshTimer     *time.Timer
-	refreshDeadline  <-chan time.Time
-	baselinePeers    map[[6]byte]string
-	pendingNames     map[[6]byte]string
-	hadTrackedNames  bool
-	peerHighlightSeq uint64
-	refreshErrorSeq  uint64
+	rateTime  time.Time
+	rateBytes uint64
+	peers     peerRefreshRuntime
 }
 
 type openResult struct {
@@ -119,7 +112,7 @@ func (c *Controller) Run(ctx context.Context) {
 			}
 		case forceNames := <-c.refresh:
 			r.refreshPeers(forceNames)
-		case <-r.refreshDeadline:
+		case <-r.peers.deadline:
 			r.refreshTimeout()
 		case d := <-r.scan:
 			r.stopWork()
@@ -171,11 +164,7 @@ func (r *runtime) release(graceful bool) {
 			r.stopReceive(wire.StatusNoSession, TransferFailed, "桥接器会话已断开", false)
 		}
 	}
-	r.peerRequest = 0
-	r.stopRefreshTimer()
-	r.baselinePeers = nil
-	r.pendingNames = nil
-	r.hadTrackedNames = false
+	r.clearPeerRefresh()
 	if r.l != nil {
 		r.mu.Lock()
 		r.previousLogs = r.logs.sequence
@@ -499,7 +488,7 @@ func (r *runtime) receive(e wire.Event) {
 			r.lost()
 			return
 		}
-		if f.ID == r.peerRequest {
+		if f.ID == r.peers.requestID {
 			r.peerRefreshAck(status, detail)
 		}
 		r.sendAck(f.ID, status, detail)

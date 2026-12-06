@@ -110,8 +110,8 @@ func TestRefreshListObservesAfterAckAndFinishesAfterWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		if s := c.Snapshot(); !s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshList {
-			t.Fatalf("expected PeerRefreshList after ACK, got refreshing=%v kind=%v", s.RefreshingPeers, s.PeerRefresh)
+		if s := c.Snapshot(); !s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshList {
+			t.Fatalf("expected PeerRefreshList after ACK, got refreshing=%v kind=%v", s.RefreshingPeers(), s.PeerRefresh)
 		}
 		c.RefreshPeers(false)
 		c.RefreshPeers(true)
@@ -121,13 +121,13 @@ func TestRefreshListObservesAfterAckAndFinishesAfterWindow(t *testing.T) {
 		}
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		if s := c.Snapshot(); !s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshList {
-			t.Fatalf("observation ended too early at 2s: refreshing=%v kind=%v", s.RefreshingPeers, s.PeerRefresh)
+		if s := c.Snapshot(); !s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshList {
+			t.Fatalf("observation ended too early at 2s: refreshing=%v kind=%v", s.RefreshingPeers(), s.PeerRefresh)
 		}
 		time.Sleep(500 * time.Millisecond)
 		synctest.Wait()
-		if s := c.Snapshot(); s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshIdle {
-			t.Fatalf("observation did not expire at 2.5s: refreshing=%v kind=%v", s.RefreshingPeers, s.PeerRefresh)
+		if s := c.Snapshot(); s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshIdle {
+			t.Fatalf("observation did not expire at 2.5s: refreshing=%v kind=%v", s.RefreshingPeers(), s.PeerRefresh)
 		}
 		c.RefreshPeers(false)
 		synctest.Wait()
@@ -147,7 +147,7 @@ func peerPayload(peers ...wire.Peer) []byte {
 	return payload
 }
 
-func TestRefreshListEndsEarlyOnMembershipChangeAndHighlightsAddedPeer(t *testing.T) {
+func TestRefreshListEndsEarlyOnMembershipChangeAndHighlightsAddedAppleDevice(t *testing.T) {
 	dir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
 		ports := simulator.New()
@@ -183,23 +183,43 @@ func TestRefreshListEndsEarlyOnMembershipChangeAndHighlightsAddedPeer(t *testing
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		if s := c.Snapshot(); !s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshList || s.PeerHighlightSeq != 0 {
-			t.Fatalf("same-set update ended list refresh or highlighted: refreshing=%v kind=%v seq=%d", s.RefreshingPeers, s.PeerRefresh, s.PeerHighlightSeq)
+		if s := c.Snapshot(); !s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshList || s.PeerHighlightSeq != 0 {
+			t.Fatalf("same-set update ended list refresh or highlighted: refreshing=%v kind=%v seq=%d", s.RefreshingPeers(), s.PeerRefresh, s.PeerHighlightSeq)
+		}
+
+		// A rename without membership change highlights once, and a follow-up RSSI change does not re-flash.
+		if err := b.Emit(wire.Frame{Type: wire.PeerList, Payload: peerPayload(
+			wire.Peer{MAC: macA, RSSI: -58, Flags: wire.LegacyAirDrop, Name: "卧室 Mac"},
+		)}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if s := c.Snapshot(); !s.RefreshingPeers() || s.PeerHighlightSeq != 1 || len(s.HighlightedMACs) != 1 || s.HighlightedMACs[0] != macA {
+			t.Fatalf("rename should highlight macA once while continuing list refresh: refreshing=%v seq=%d macs=%x", s.RefreshingPeers(), s.PeerHighlightSeq, s.HighlightedMACs)
+		}
+		if err := b.Emit(wire.Frame{Type: wire.PeerList, Payload: peerPayload(
+			wire.Peer{MAC: macA, RSSI: -61, Flags: wire.LegacyAirDrop, Name: "卧室 Mac"},
+		)}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if s := c.Snapshot(); s.PeerHighlightSeq != 1 {
+			t.Fatalf("follow-up RSSI update re-flashed already renamed device: seq=%d", s.PeerHighlightSeq)
 		}
 
 		// Adding macB ends list refresh early and highlights only macB.
 		if err := b.Emit(wire.Frame{Type: wire.PeerList, Payload: peerPayload(
-			wire.Peer{MAC: macA, RSSI: -58, Flags: wire.LegacyAirDrop, Name: "书房 Mac"},
+			wire.Peer{MAC: macA, RSSI: -61, Flags: wire.LegacyAirDrop, Name: "卧室 Mac"},
 			wire.Peer{MAC: macB, RSSI: -62, Flags: wire.LegacyAirDrop, Name: "客厅 iPhone"},
 		)}); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
 		s := c.Snapshot()
-		if s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshIdle {
-			t.Fatalf("added peer did not end list refresh early: refreshing=%v kind=%v", s.RefreshingPeers, s.PeerRefresh)
+		if s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshIdle {
+			t.Fatalf("added peer did not end list refresh early: refreshing=%v kind=%v", s.RefreshingPeers(), s.PeerRefresh)
 		}
-		if s.PeerHighlightSeq != 1 || len(s.HighlightedMACs) != 1 || s.HighlightedMACs[0] != macB {
+		if s.PeerHighlightSeq != 2 || len(s.HighlightedMACs) != 1 || s.HighlightedMACs[0] != macB {
 			t.Fatalf("expected highlight only for macB, got seq=%d macs=%x", s.PeerHighlightSeq, s.HighlightedMACs)
 		}
 
@@ -212,22 +232,22 @@ func TestRefreshListEndsEarlyOnMembershipChangeAndHighlightsAddedPeer(t *testing
 		}
 		synctest.Wait()
 		if err := b.Emit(wire.Frame{Type: wire.PeerList, Payload: peerPayload(
-			wire.Peer{MAC: macA, RSSI: -58, Flags: wire.LegacyAirDrop, Name: "书房 Mac"},
+			wire.Peer{MAC: macA, RSSI: -61, Flags: wire.LegacyAirDrop, Name: "卧室 Mac"},
 		)}); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
 		s = c.Snapshot()
-		if s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshIdle {
-			t.Fatalf("removed peer did not end list refresh early: refreshing=%v kind=%v", s.RefreshingPeers, s.PeerRefresh)
+		if s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshIdle {
+			t.Fatalf("removed peer did not end list refresh early: refreshing=%v kind=%v", s.RefreshingPeers(), s.PeerRefresh)
 		}
-		if s.PeerHighlightSeq != 1 {
-			t.Fatalf("removal bumped highlight seq from 1 to %d", s.PeerHighlightSeq)
+		if s.PeerHighlightSeq != 2 {
+			t.Fatalf("removal bumped highlight seq from 2 to %d", s.PeerHighlightSeq)
 		}
 	})
 }
 
-func TestRefreshNamesTracksLegacyPeersIndependentlyAndExpiresAfterFiveSeconds(t *testing.T) {
+func TestRefreshNamesTracksLegacyAppleDevicesIndependentlyAndExpiresAfterFiveSeconds(t *testing.T) {
 	dir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
 		ports := simulator.New()
@@ -272,8 +292,8 @@ func TestRefreshNamesTracksLegacyPeersIndependentlyAndExpiresAfterFiveSeconds(t 
 		}
 		synctest.Wait()
 		s := c.Snapshot()
-		if !s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshNames {
-			t.Fatalf("ended while macB still pending: refreshing=%v kind=%v", s.RefreshingPeers, s.PeerRefresh)
+		if !s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshNames {
+			t.Fatalf("ended while macB still pending: refreshing=%v kind=%v", s.RefreshingPeers(), s.PeerRefresh)
 		}
 		if len(s.PendingNameMACs) != 1 || s.PendingNameMACs[0] != macB {
 			t.Fatalf("expected only macB pending, got %x", s.PendingNameMACs)
@@ -292,8 +312,8 @@ func TestRefreshNamesTracksLegacyPeersIndependentlyAndExpiresAfterFiveSeconds(t 
 		}
 		synctest.Wait()
 		s = c.Snapshot()
-		if s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshIdle || len(s.PendingNameMACs) != 0 {
-			t.Fatalf("did not end early once all tracked peers updated: refreshing=%v kind=%v pending=%x", s.RefreshingPeers, s.PeerRefresh, s.PendingNameMACs)
+		if s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshIdle || len(s.PendingNameMACs) != 0 {
+			t.Fatalf("did not end early once all tracked peers updated: refreshing=%v kind=%v pending=%x", s.RefreshingPeers(), s.PeerRefresh, s.PendingNameMACs)
 		}
 		if s.PeerHighlightSeq != 2 || len(s.HighlightedMACs) != 1 || s.HighlightedMACs[0] != macB {
 			t.Fatalf("expected highlight for macB, got seq=%d macs=%x", s.PeerHighlightSeq, s.HighlightedMACs)
@@ -309,18 +329,18 @@ func TestRefreshNamesTracksLegacyPeersIndependentlyAndExpiresAfterFiveSeconds(t 
 		synctest.Wait()
 		time.Sleep(4 * time.Second)
 		synctest.Wait()
-		if s := c.Snapshot(); !s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshNames || len(s.PendingNameMACs) != 2 {
-			t.Fatalf("name refresh ended before 5s: refreshing=%v kind=%v pending=%x", s.RefreshingPeers, s.PeerRefresh, s.PendingNameMACs)
+		if s := c.Snapshot(); !s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshNames || len(s.PendingNameMACs) != 2 {
+			t.Fatalf("name refresh ended before 5s: refreshing=%v kind=%v pending=%x", s.RefreshingPeers(), s.PeerRefresh, s.PendingNameMACs)
 		}
 		time.Sleep(time.Second)
 		synctest.Wait()
-		if s := c.Snapshot(); s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshIdle || len(s.PendingNameMACs) != 0 {
-			t.Fatalf("name refresh did not expire at 5s: refreshing=%v kind=%v pending=%x", s.RefreshingPeers, s.PeerRefresh, s.PendingNameMACs)
+		if s := c.Snapshot(); s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshIdle || len(s.PendingNameMACs) != 0 {
+			t.Fatalf("name refresh did not expire at 5s: refreshing=%v kind=%v pending=%x", s.RefreshingPeers(), s.PeerRefresh, s.PendingNameMACs)
 		}
 	})
 }
 
-func TestRefreshNamesWithoutLegacyPeersTracksNewlyDiscoveredPeer(t *testing.T) {
+func TestRefreshNamesWithoutLegacyAppleDevicesTracksNewAndUpgradedAppleDevices(t *testing.T) {
 	dir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
 		ports := simulator.New()
@@ -344,8 +364,8 @@ func TestRefreshNamesWithoutLegacyPeersTracksNewlyDiscoveredPeer(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		if s := c.Snapshot(); !s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshNames || len(s.PendingNameMACs) != 0 {
-			t.Fatalf("expected active name refresh with no pending legacy peers: refreshing=%v kind=%v pending=%x", s.RefreshingPeers, s.PeerRefresh, s.PendingNameMACs)
+		if s := c.Snapshot(); !s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshNames || len(s.PendingNameMACs) != 0 {
+			t.Fatalf("expected active name refresh with no pending legacy peers: refreshing=%v kind=%v pending=%x", s.RefreshingPeers(), s.PeerRefresh, s.PendingNameMACs)
 		}
 
 		// Newly discovered unnamed legacy peer joins PendingNameMACs and keeps observing.
@@ -357,8 +377,8 @@ func TestRefreshNamesWithoutLegacyPeersTracksNewlyDiscoveredPeer(t *testing.T) {
 		}
 		synctest.Wait()
 		s := c.Snapshot()
-		if !s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshNames || len(s.PendingNameMACs) != 1 || s.PendingNameMACs[0] != macNew {
-			t.Fatalf("unnamed new legacy peer should become pending: refreshing=%v kind=%v pending=%x", s.RefreshingPeers, s.PeerRefresh, s.PendingNameMACs)
+		if !s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshNames || len(s.PendingNameMACs) != 1 || s.PendingNameMACs[0] != macNew {
+			t.Fatalf("unnamed new legacy peer should become pending: refreshing=%v kind=%v pending=%x", s.RefreshingPeers(), s.PeerRefresh, s.PendingNameMACs)
 		}
 		if s.PeerHighlightSeq != 1 || len(s.HighlightedMACs) != 1 || s.HighlightedMACs[0] != macNew {
 			t.Fatalf("new peer should be highlighted: seq=%d macs=%x", s.PeerHighlightSeq, s.HighlightedMACs)
@@ -373,11 +393,39 @@ func TestRefreshNamesWithoutLegacyPeersTracksNewlyDiscoveredPeer(t *testing.T) {
 		}
 		synctest.Wait()
 		s = c.Snapshot()
-		if s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshIdle || len(s.PendingNameMACs) != 0 {
-			t.Fatalf("resolved new legacy peer should finish round early: refreshing=%v kind=%v pending=%x", s.RefreshingPeers, s.PeerRefresh, s.PendingNameMACs)
+		if s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshIdle || len(s.PendingNameMACs) != 0 {
+			t.Fatalf("resolved new legacy peer should finish round early: refreshing=%v kind=%v pending=%x", s.RefreshingPeers(), s.PeerRefresh, s.PendingNameMACs)
 		}
 		if s.PeerHighlightSeq != 2 || len(s.HighlightedMACs) != 1 || s.HighlightedMACs[0] != macNew {
 			t.Fatalf("resolved name should highlight macNew: seq=%d macs=%x", s.PeerHighlightSeq, s.HighlightedMACs)
+		}
+
+		// Pre-existing PREPAIR-only Apple device gaining LEGACY_AIRDROP and a name highlights and finishes early.
+		if err := b.Emit(wire.Frame{Type: wire.PeerList, Payload: peerPayload(
+			wire.Peer{MAC: macP, RSSI: -70, Flags: wire.Prepair, Name: ""},
+		)}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		c.RefreshPeers(true)
+		synctest.Wait()
+		req, _ = lastFrame(b, wire.RefreshPeers)
+		if err := b.Emit(wire.Frame{Type: wire.CmdAck, ID: req.ID, Payload: []byte{wire.StatusOK, 0}}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if err := b.Emit(wire.Frame{Type: wire.PeerList, Payload: peerPayload(
+			wire.Peer{MAC: macP, RSSI: -68, Flags: wire.LegacyAirDrop | wire.Prepair, Name: "工作台 iPhone"},
+		)}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		s = c.Snapshot()
+		if s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshIdle {
+			t.Fatalf("upgraded PREPAIR peer with name should finish round early: refreshing=%v kind=%v", s.RefreshingPeers(), s.PeerRefresh)
+		}
+		if s.PeerHighlightSeq != 3 || len(s.HighlightedMACs) != 1 || s.HighlightedMACs[0] != macP {
+			t.Fatalf("expected highlight for macP, got seq=%d macs=%x", s.PeerHighlightSeq, s.HighlightedMACs)
 		}
 
 		// Empty list -> new named legacy peer arrives directly -> highlights and ends early.
@@ -399,10 +447,10 @@ func TestRefreshNamesWithoutLegacyPeersTracksNewlyDiscoveredPeer(t *testing.T) {
 		}
 		synctest.Wait()
 		s = c.Snapshot()
-		if s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshIdle {
-			t.Fatalf("named new legacy peer from empty list should finish round early: refreshing=%v kind=%v", s.RefreshingPeers, s.PeerRefresh)
+		if s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshIdle {
+			t.Fatalf("named new legacy peer from empty list should finish round early: refreshing=%v kind=%v", s.RefreshingPeers(), s.PeerRefresh)
 		}
-		if s.PeerHighlightSeq != 3 || len(s.HighlightedMACs) != 1 || s.HighlightedMACs[0] != macNew {
+		if s.PeerHighlightSeq != 4 || len(s.HighlightedMACs) != 1 || s.HighlightedMACs[0] != macNew {
 			t.Fatalf("expected highlight for macNew, got seq=%d macs=%x", s.PeerHighlightSeq, s.HighlightedMACs)
 		}
 	})
@@ -437,8 +485,8 @@ func TestTransferOrDisconnectCancelsRefreshAndErrorsIncrementSeq(t *testing.T) {
 			}
 			synctest.Wait()
 			s := c.Snapshot()
-			if s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshIdle || len(s.PendingNameMACs) != 0 {
-				t.Fatalf("BUSY did not clear refresh state: refreshing=%v kind=%v pending=%x", s.RefreshingPeers, s.PeerRefresh, s.PendingNameMACs)
+			if s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshIdle || len(s.PendingNameMACs) != 0 {
+				t.Fatalf("BUSY did not clear refresh state: refreshing=%v kind=%v pending=%x", s.RefreshingPeers(), s.PeerRefresh, s.PendingNameMACs)
 			}
 			if s.RefreshErrorSeq != wantSeq || !strings.Contains(s.RefreshError, "传输结束后") {
 				t.Fatalf("expected RefreshErrorSeq=%d with busy text, got seq=%d msg=%q", wantSeq, s.RefreshErrorSeq, s.RefreshError)
@@ -459,8 +507,8 @@ func TestTransferOrDisconnectCancelsRefreshAndErrorsIncrementSeq(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		if s := c.Snapshot(); s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshIdle || len(s.PendingNameMACs) != 0 {
-			t.Fatalf("incoming receive did not cancel refresh: refreshing=%v kind=%v pending=%x", s.RefreshingPeers, s.PeerRefresh, s.PendingNameMACs)
+		if s := c.Snapshot(); s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshIdle || len(s.PendingNameMACs) != 0 {
+			t.Fatalf("incoming receive did not cancel refresh: refreshing=%v kind=%v pending=%x", s.RefreshingPeers(), s.PeerRefresh, s.PendingNameMACs)
 		}
 		// Abort receive so session returns to idle.
 		if err := b.Emit(wire.Frame{Type: wire.TransferAbort, ID: 0x80000001, Payload: []byte{wire.StatusAborted}}); err != nil {
@@ -478,8 +526,8 @@ func TestTransferOrDisconnectCancelsRefreshAndErrorsIncrementSeq(t *testing.T) {
 		synctest.Wait()
 		c.SendFiles(peer, []string{src})
 		synctest.Wait()
-		if s := c.Snapshot(); s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshIdle {
-			t.Fatalf("starting send did not cancel refresh: refreshing=%v kind=%v", s.RefreshingPeers, s.PeerRefresh)
+		if s := c.Snapshot(); s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshIdle {
+			t.Fatalf("starting send did not cancel refresh: refreshing=%v kind=%v", s.RefreshingPeers(), s.PeerRefresh)
 		}
 		c.CancelTransfer(c.Snapshot().Active)
 		synctest.Wait()
@@ -494,8 +542,8 @@ func TestTransferOrDisconnectCancelsRefreshAndErrorsIncrementSeq(t *testing.T) {
 		synctest.Wait()
 		c.Disconnect()
 		synctest.Wait()
-		if s := c.Snapshot(); s.RefreshingPeers || s.PeerRefresh != session.PeerRefreshIdle || len(s.PendingNameMACs) != 0 {
-			t.Fatalf("disconnect did not clear refresh: refreshing=%v kind=%v pending=%x", s.RefreshingPeers, s.PeerRefresh, s.PendingNameMACs)
+		if s := c.Snapshot(); s.RefreshingPeers() || s.PeerRefresh != session.PeerRefreshIdle || len(s.PendingNameMACs) != 0 {
+			t.Fatalf("disconnect did not clear refresh: refreshing=%v kind=%v pending=%x", s.RefreshingPeers(), s.PeerRefresh, s.PendingNameMACs)
 		}
 	})
 }

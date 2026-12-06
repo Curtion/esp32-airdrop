@@ -87,6 +87,8 @@ func captureWindowState(t *testing.T, state string) {
 		}
 		synctest.Wait()
 		waitText(t, c, tt, name, "未命名苹果设备 (AB:CD)")
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
 		switch state {
 		case "send", "receive":
 			visualTransfer(t, c, tt, bridge, state == "send")

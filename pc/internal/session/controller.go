@@ -60,7 +60,6 @@ type Snapshot struct {
 	StatsMessage      string
 
 	Peers            []wire.Peer
-	RefreshingPeers  bool
 	PeerRefresh      PeerRefreshKind
 	PendingNameMACs  [][6]byte
 	PeerHighlightSeq uint64
@@ -68,6 +67,8 @@ type Snapshot struct {
 	RefreshError     string
 	RefreshErrorSeq  uint64
 }
+
+func (s Snapshot) RefreshingPeers() bool { return s.PeerRefresh != PeerRefreshIdle }
 
 type Controller struct {
 	receiveSlot   chan struct{}

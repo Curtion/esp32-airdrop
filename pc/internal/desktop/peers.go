@@ -12,25 +12,64 @@ import (
 
 const peerRefreshErrorToastID = "peer-refresh-error"
 
+type peerFeedback struct {
+	seenHighlightSeq  uint64
+	pendingFlash      map[[6]byte]bool
+	seenRefreshErrSeq uint64
+	refreshToastOpen  bool
+	lastCount         int
+	countDecreased    bool
+	lastRefreshKind   session.PeerRefreshKind
+	pulseRound        uint64
+}
+
+type peerPulseLoopKey struct{ round uint64 }
+
 var peerRowTransition = ui.ElementTransition{
 	Duration: 220 * time.Millisecond,
 	Ease:     ui.EaseOut,
 	Position: true,
-	Enter:    &ui.Motion{Opacity: 0, Y: -4, Collapse: true},
+	Enter:    &ui.Motion{Opacity: 0, Y: -4},
 	Exit:     &ui.Motion{Opacity: 0, Y: -4, Collapse: true},
 }
 
-func (s *Screen) syncRefreshToast(c *ui.Context, state session.Snapshot) {
+var peerEmptyTransition = ui.ElementTransition{
+	Duration: 200 * time.Millisecond,
+	Ease:     ui.EaseOut,
+	Enter:    &ui.Motion{Opacity: 0},
+	Exit:     &ui.Motion{Opacity: 0},
+}
+
+func (s *Screen) syncPeerFeedback(c *ui.Context, state session.Snapshot) {
+	if state.PeerRefresh == session.PeerRefreshList && s.peerUI.lastRefreshKind != session.PeerRefreshList {
+		s.peerUI.pulseRound++
+	}
+	s.peerUI.lastRefreshKind = state.PeerRefresh
+
+	if state.PeerHighlightSeq > s.peerUI.seenHighlightSeq {
+		s.peerUI.seenHighlightSeq = state.PeerHighlightSeq
+		if state.Phase == session.Connected && state.Active == nil {
+			if s.peerUI.pendingFlash == nil {
+				s.peerUI.pendingFlash = make(map[[6]byte]bool)
+			}
+			for _, mac := range state.HighlightedMACs {
+				s.peerUI.pendingFlash[mac] = true
+			}
+		}
+	}
+	if state.Phase != session.Connected || state.Active != nil {
+		s.peerUI.pendingFlash = nil
+	}
 	if state.Phase != session.Connected || state.RefreshError == "" {
-		if s.refreshToastOpen {
+		if s.peerUI.refreshToastOpen {
 			c.CloseToast(peerRefreshErrorToastID)
-			s.refreshToastOpen = false
+			s.peerUI.refreshToastOpen = false
 		}
 		return
 	}
-	if state.RefreshErrorSeq != s.seenRefreshErrSeq {
-		s.seenRefreshErrSeq = state.RefreshErrorSeq
-		s.refreshToastOpen = true
+	if state.RefreshErrorSeq != s.peerUI.seenRefreshErrSeq {
+		s.peerUI.seenRefreshErrSeq = state.RefreshErrorSeq
+		s.peerUI.refreshToastOpen = true
 		c.AddToast(ui.Toast{
 			ID:      peerRefreshErrorToastID,
 			Title:   state.RefreshError,
@@ -40,39 +79,52 @@ func (s *Screen) syncRefreshToast(c *ui.Context, state session.Snapshot) {
 	}
 }
 
+func (s *Screen) peerListPulse(c *ui.Context, el ui.Element, active, interrupted bool) float32 {
+	if interrupted {
+		return el.Jump("peer-list-pulse", 0)
+	}
+	var target float32
+	if active {
+		target = el.Loop(peerPulseLoopKey{s.peerUI.pulseRound}, 1100*time.Millisecond, ui.Bounce(ui.EaseInOut))
+	}
+	pulse := el.AnimateTo("peer-list-pulse", target, ui.Animation{
+		Duration:  180 * time.Millisecond,
+		Ease:      ui.EaseOut,
+		NonMotion: true,
+	})
+	if pulse > 0.005 && !c.Preferences().ReduceMotion {
+		el.Opacity(1 - 0.24*pulse)
+	}
+	return pulse
+}
+
 func (s *Screen) nearby(c *ui.Context, state session.Snapshot) {
 	t := c.Theme()
-	if state.PeerHighlightSeq > s.seenHighlightSeq {
-		s.seenHighlightSeq = state.PeerHighlightSeq
-		if s.pendingFlash == nil {
-			s.pendingFlash = make(map[[6]byte]bool)
-		}
-		for _, mac := range state.HighlightedMACs {
-			s.pendingFlash[mac] = true
-		}
-	}
 	pendingNames := make(map[[6]byte]bool, len(state.PendingNameMACs))
 	for _, mac := range state.PendingNameMACs {
 		pendingNames[mac] = true
 	}
 
-	busy := state.RefreshingPeers || state.Active != nil
-	countDown := len(state.Peers) < s.lastPeerCount
-	s.lastPeerCount = len(state.Peers)
+	refreshing := state.RefreshingPeers()
+	busy := refreshing || state.Active != nil
+	if len(state.Peers) != s.peerUI.lastCount {
+		s.peerUI.countDecreased = len(state.Peers) < s.peerUI.lastCount
+		s.peerUI.lastCount = len(state.Peers)
+	}
 
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "附近苹果设备").FontSize(16).FontWeight(600)
 		ui.Textf(c, "%d 台", len(state.Peers)).TextColor(t.TextMuted).Grow(1).
-			ContentTransition(ui.ContentTransition{Numeric: true, Down: countDown})
+			ContentTransition(ui.ContentTransition{Numeric: true, Down: s.peerUI.countDecreased})
 		ui.Row(c).Gap(4).AlignItems(ui.Stretch).Children(func() {
 			refreshBtn := ui.Button(c.Key("refresh-peers"), "").
 				Label("刷新列表").
 				Tooltip("立即重新探测附近苹果设备").
 				Disabled(busy).
-				Busy(state.RefreshingPeers).
+				Busy(refreshing).
 				Row().AlignItems(ui.Center).Gap(6)
 			refreshBtn.Children(func() {
-				if state.RefreshingPeers {
+				if refreshing {
 					ui.Spinner(c).Label("正在刷新附近苹果设备")
 				}
 				ui.Text(c, "刷新列表")
@@ -91,37 +143,31 @@ func (s *Screen) nearby(c *ui.Context, state session.Snapshot) {
 		})
 	})
 
-	if len(state.Peers) == 0 {
-		empty := ui.Column(c.Key("peers-empty")).FillWidth().Padding(16).Gap(6).Background(t.Surface).Border(1, t.Border).
-			Busy(state.PeerRefresh == session.PeerRefreshList)
-		if state.PeerRefresh == session.PeerRefreshList {
-			pulse := empty.Loop("peer-list-pulse", 1100*time.Millisecond, ui.Bounce(ui.EaseInOut))
-			if !c.Preferences().ReduceMotion {
-				empty.Opacity(0.76 + 0.24*(1-pulse))
-			}
-			empty.BorderColor(t.Border.Mix(t.Accent, 0.45*pulse))
-		}
-		empty.Children(func() {
-			ui.Text(c, "暂无附近苹果设备").FontSize(14).FontWeight(500)
-			ui.Text(c, "请在苹果设备上开启 Wi-Fi 和蓝牙，并在隔空投送设置中允许被发现，然后点击“刷新列表”。").FontSize(13).TextColor(t.TextMuted)
-		})
-		return
-	}
-
-	list := ui.Column(c.Key("peers-list")).FillWidth().Gap(12).
+	// Keep one persistent container across 0 <-> N peers so ElementTransition
+	// animates the first row entering and the last row exiting.
+	content := ui.Column(c.Key("peers-content")).FillWidth().Gap(12).
 		Busy(state.PeerRefresh == session.PeerRefreshList)
-	var listPulse float32
-	if state.PeerRefresh == session.PeerRefreshList {
-		listPulse = list.Loop("peer-list-pulse", 1100*time.Millisecond, ui.Bounce(ui.EaseInOut))
-		if !c.Preferences().ReduceMotion {
-			list.Opacity(0.76 + 0.24*(1-listPulse))
+	listPulse := s.peerListPulse(c, content, state.PeerRefresh == session.PeerRefreshList, state.Active != nil)
+	content.Children(func() {
+		if len(state.Peers) == 0 {
+			empty := ui.Column(c.Key("peers-empty")).FillWidth().Padding(16).Gap(6).Background(t.Surface).Border(1, t.Border).
+				Transition(peerEmptyTransition)
+			if listPulse > 0.01 {
+				empty.BorderColor(t.Border.Mix(t.Accent, 0.45*listPulse))
+			}
+			empty.Children(func() {
+				ui.Text(c, "暂无附近苹果设备").FontSize(14).FontWeight(500)
+				ui.Text(c, "请在苹果设备上开启 Wi-Fi 和蓝牙，并在隔空投送设置中允许被发现，然后点击“刷新列表”。").FontSize(13).TextColor(t.TextMuted)
+			})
+			return
 		}
-	}
-	list.Children(func() {
 		for _, peer := range state.Peers {
 			s.peerRow(c.Key(net.HardwareAddr(peer.MAC[:]).String()), peer, state.Active != nil, pendingNames[peer.MAC], listPulse)
 		}
 	})
+	if len(state.Peers) == 0 {
+		return
+	}
 	hint := "将单个文件拖到苹果设备上即可发送。"
 	if state.Active != nil {
 		hint = "传输进行中，完成后可再发送。"
@@ -137,15 +183,20 @@ func (s *Screen) peerRow(c *ui.Context, peer wire.Peer, busy, pendingName bool, 
 		FillWidth().AlignItems(ui.Center).Gap(10).Padding(12).Background(t.Surface).Border(1, t.Border).
 		Transition(peerRowTransition)
 
-	if s.pendingFlash[peer.MAC] {
-		delete(s.pendingFlash, peer.MAC)
-		row.Jump("peer-highlight", 1)
+	var flash float32
+	if busy {
+		row.Jump("peer-highlight", 0)
+	} else {
+		if s.peerUI.pendingFlash[peer.MAC] {
+			delete(s.peerUI.pendingFlash, peer.MAC)
+			row.Jump("peer-highlight", 1)
+		}
+		flash = row.AnimateTo("peer-highlight", 0, ui.Animation{
+			Duration:  600 * time.Millisecond,
+			Ease:      ui.EaseOut,
+			NonMotion: true,
+		})
 	}
-	flash := row.AnimateTo("peer-highlight", 0, ui.Animation{
-		Duration:  600 * time.Millisecond,
-		Ease:      ui.EaseOut,
-		NonMotion: true,
-	})
 
 	_, dataOver := ui.DataDragOver(row, fileOffer)
 	dragging := dataOver || row.FileDragOver()

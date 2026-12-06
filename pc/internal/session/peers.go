@@ -12,22 +12,34 @@ const (
 	refreshObserveNames = 5 * time.Second
 )
 
-func (r *runtime) setRefreshTimer(d time.Duration) {
-	r.stopRefreshTimer()
-	r.refreshTimer = time.NewTimer(d)
-	r.refreshDeadline = r.refreshTimer.C
+type peerRefreshRuntime struct {
+	requestID       uint32
+	timer           *time.Timer
+	deadline        <-chan time.Time
+	baselinePeers   map[[6]byte]string
+	baselineFlags   map[[6]byte]byte
+	pendingNames    map[[6]byte]string
+	hadTrackedNames bool
+	highlightSeq    uint64
+	errorSeq        uint64
 }
 
-func (r *runtime) stopRefreshTimer() {
-	if r.refreshTimer != nil {
-		r.refreshTimer.Stop()
-		r.refreshTimer = nil
+func (p *peerRefreshRuntime) setTimer(d time.Duration) {
+	p.stopTimer()
+	p.timer = time.NewTimer(d)
+	p.deadline = p.timer.C
+}
+
+func (p *peerRefreshRuntime) stopTimer() {
+	if p.timer != nil {
+		p.timer.Stop()
+		p.timer = nil
 	}
-	r.refreshDeadline = nil
+	p.deadline = nil
 }
 
 func (r *runtime) refreshPeers(forceNames bool) {
-	if r.l == nil || r.s.RefreshingPeers || r.s.Active != nil {
+	if r.l == nil || r.s.RefreshingPeers() || r.s.Active != nil {
 		return
 	}
 	flags := byte(0)
@@ -36,18 +48,18 @@ func (r *runtime) refreshPeers(forceNames bool) {
 		flags = 1
 		kind = PeerRefreshNames
 	}
-	r.peerRequest = r.l.requestID()
-	if err := r.l.write(wire.Frame{Type: wire.RefreshPeers, ID: r.peerRequest, Payload: []byte{flags}}); err != nil {
+	r.peers.requestID = r.l.requestID()
+	if err := r.l.write(wire.Frame{Type: wire.RefreshPeers, ID: r.peers.requestID, Payload: []byte{flags}}); err != nil {
 		r.lost()
 		return
 	}
-	r.s.RefreshingPeers, r.s.PeerRefresh, r.s.RefreshError = true, kind, ""
+	r.s.PeerRefresh, r.s.RefreshError = kind, ""
 	if forceNames {
 		r.s.PendingNameMACs = legacyPeerMACs(r.s.Peers)
 	} else {
 		r.s.PendingNameMACs = nil
 	}
-	r.setRefreshTimer(commandTimeout)
+	r.peers.setTimer(commandTimeout)
 	r.publish(r.s)
 }
 
@@ -62,117 +74,129 @@ func legacyPeerMACs(peers []wire.Peer) [][6]byte {
 }
 
 func (r *runtime) peerRefreshAck(status byte, detail string) {
-	r.peerRequest = 0
+	r.peers.requestID = 0
 	if status != wire.StatusOK {
 		r.failRefresh(refreshError(status, detail))
 		return
 	}
-	r.baselinePeers = make(map[[6]byte]string, len(r.s.Peers))
+	r.peers.baselinePeers = make(map[[6]byte]string, len(r.s.Peers))
+	r.peers.baselineFlags = make(map[[6]byte]byte, len(r.s.Peers))
 	for _, p := range r.s.Peers {
-		r.baselinePeers[p.MAC] = p.Name
+		r.peers.baselinePeers[p.MAC] = p.Name
+		r.peers.baselineFlags[p.MAC] = p.Flags
 	}
 	window := refreshObserveList
 	if r.s.PeerRefresh == PeerRefreshNames {
 		window = refreshObserveNames
-		r.pendingNames = make(map[[6]byte]string)
+		r.peers.pendingNames = make(map[[6]byte]string)
 		for _, p := range r.s.Peers {
 			if p.Flags&wire.LegacyAirDrop != 0 {
-				r.pendingNames[p.MAC] = p.Name
+				r.peers.pendingNames[p.MAC] = p.Name
 			}
 		}
-		r.hadTrackedNames = len(r.pendingNames) > 0
+		r.peers.hadTrackedNames = len(r.peers.pendingNames) > 0
 		r.s.PendingNameMACs = legacyPeerMACs(r.s.Peers)
 		r.publish(r.s)
 	}
-	r.setRefreshTimer(window)
+	r.peers.setTimer(window)
 }
 
 func (r *runtime) observePeerList(peers []wire.Peer) {
-	if r.s.PeerRefresh == PeerRefreshIdle || r.peerRequest != 0 {
+	if r.s.PeerRefresh == PeerRefreshIdle || r.peers.requestID != 0 {
 		return
 	}
+	var highlighted [][6]byte
+	done := false
 	switch r.s.PeerRefresh {
 	case PeerRefreshList:
 		incoming := make(map[[6]byte]struct{}, len(peers))
-		var highlighted [][6]byte
-		membershipChanged := false
 		for _, p := range peers {
 			incoming[p.MAC] = struct{}{}
-			oldName, existed := r.baselinePeers[p.MAC]
+			oldName, existed := r.peers.baselinePeers[p.MAC]
 			if !existed {
-				membershipChanged = true
+				done = true
 				highlighted = append(highlighted, p.MAC)
 			} else if p.Name != oldName {
+				r.peers.baselinePeers[p.MAC] = p.Name
 				highlighted = append(highlighted, p.MAC)
 			}
 		}
-		for mac := range r.baselinePeers {
+		for mac := range r.peers.baselinePeers {
 			if _, ok := incoming[mac]; !ok {
-				membershipChanged = true
+				done = true
 				break
 			}
 		}
-		if len(highlighted) > 0 {
-			r.peerHighlightSeq++
-			r.s.PeerHighlightSeq = r.peerHighlightSeq
-			r.s.HighlightedMACs = highlighted
-		}
-		if membershipChanged {
-			r.clearPeerRefresh()
-		}
 	case PeerRefreshNames:
 		incoming := make(map[[6]byte]wire.Peer, len(peers))
-		var highlighted [][6]byte
 		discoveredNamedLegacy := false
 		for _, p := range peers {
 			incoming[p.MAC] = p
-			if oldName, ok := r.pendingNames[p.MAC]; ok {
+			isLegacy := p.Flags&wire.LegacyAirDrop != 0
+			if oldName, ok := r.peers.pendingNames[p.MAC]; ok {
 				if p.Name != oldName {
-					delete(r.pendingNames, p.MAC)
+					delete(r.peers.pendingNames, p.MAC)
+					r.peers.baselinePeers[p.MAC] = p.Name
+					r.peers.baselineFlags[p.MAC] = p.Flags
 					highlighted = append(highlighted, p.MAC)
-				} else if p.Flags&wire.LegacyAirDrop == 0 {
-					delete(r.pendingNames, p.MAC)
+				} else if !isLegacy {
+					delete(r.peers.pendingNames, p.MAC)
+					r.peers.baselineFlags[p.MAC] = p.Flags
 				}
-			} else if _, existed := r.baselinePeers[p.MAC]; !existed {
-				r.baselinePeers[p.MAC] = p.Name
+				continue
+			}
+			oldName, existed := r.peers.baselinePeers[p.MAC]
+			oldFlags := r.peers.baselineFlags[p.MAC]
+			r.peers.baselinePeers[p.MAC] = p.Name
+			r.peers.baselineFlags[p.MAC] = p.Flags
+			if !existed {
 				highlighted = append(highlighted, p.MAC)
-				if p.Flags&wire.LegacyAirDrop != 0 {
+				if isLegacy {
 					if p.Name == "" {
-						r.pendingNames[p.MAC] = ""
-						r.hadTrackedNames = true
+						r.peers.pendingNames[p.MAC] = ""
+						r.peers.hadTrackedNames = true
 					} else {
 						discoveredNamedLegacy = true
 					}
 				}
+			} else if p.Name != oldName {
+				highlighted = append(highlighted, p.MAC)
+				if isLegacy {
+					discoveredNamedLegacy = true
+				}
+			} else if isLegacy && oldFlags&wire.LegacyAirDrop == 0 && p.Name == "" {
+				r.peers.pendingNames[p.MAC] = ""
+				r.peers.hadTrackedNames = true
 			}
 		}
-		for mac := range r.pendingNames {
+		for mac := range r.peers.pendingNames {
 			if _, ok := incoming[mac]; !ok {
-				delete(r.pendingNames, mac)
+				delete(r.peers.pendingNames, mac)
 			}
 		}
 		var remaining [][6]byte
 		for _, p := range peers {
-			if _, ok := r.pendingNames[p.MAC]; ok {
+			if _, ok := r.peers.pendingNames[p.MAC]; ok {
 				remaining = append(remaining, p.MAC)
 			}
 		}
 		r.s.PendingNameMACs = remaining
-		if len(highlighted) > 0 {
-			r.peerHighlightSeq++
-			r.s.PeerHighlightSeq = r.peerHighlightSeq
-			r.s.HighlightedMACs = highlighted
-		}
-		if (r.hadTrackedNames || discoveredNamedLegacy) && len(r.pendingNames) == 0 {
-			r.clearPeerRefresh()
-		}
+		done = (r.peers.hadTrackedNames || discoveredNamedLegacy) && len(r.peers.pendingNames) == 0
+	}
+	if len(highlighted) > 0 {
+		r.peers.highlightSeq++
+		r.s.PeerHighlightSeq = r.peers.highlightSeq
+		r.s.HighlightedMACs = highlighted
+	}
+	if done {
+		r.clearPeerRefresh()
 	}
 }
 
 func (r *runtime) refreshTimeout() {
-	r.stopRefreshTimer()
-	if r.peerRequest != 0 {
-		r.peerRequest = 0
+	r.peers.stopTimer()
+	if r.peers.requestID != 0 {
+		r.peers.requestID = 0
 		r.failRefresh(refreshError(wire.StatusTimeout, ""))
 		return
 	}
@@ -188,21 +212,22 @@ func (r *runtime) refreshTimeout() {
 }
 
 func (r *runtime) clearPeerRefresh() {
-	r.peerRequest = 0
-	r.stopRefreshTimer()
-	r.baselinePeers = nil
-	r.pendingNames = nil
-	r.hadTrackedNames = false
-	r.s.RefreshingPeers, r.s.PeerRefresh, r.s.PendingNameMACs = false, PeerRefreshIdle, nil
+	r.peers.requestID = 0
+	r.peers.stopTimer()
+	r.peers.baselinePeers = nil
+	r.peers.baselineFlags = nil
+	r.peers.pendingNames = nil
+	r.peers.hadTrackedNames = false
+	r.s.PeerRefresh, r.s.PendingNameMACs = PeerRefreshIdle, nil
 }
 
 func (r *runtime) failRefresh(message string) {
 	r.clearPeerRefresh()
 	r.s.RefreshError = message
 	if message != "" {
-		r.refreshErrorSeq++
-		r.s.RefreshErrorSeq = r.refreshErrorSeq
-		r.setRefreshTimer(10 * time.Second)
+		r.peers.errorSeq++
+		r.s.RefreshErrorSeq = r.peers.errorSeq
+		r.peers.setTimer(10 * time.Second)
 	}
 	r.publish(r.s)
 }
@@ -221,7 +246,7 @@ func refreshError(status byte, detail string) string {
 	case wire.StatusInvalidArg:
 		msg = "桥接器拒绝刷新参数，请核对固件版本。"
 	default:
-		msg = fmt.Sprintf("刷新附近苹果设备失败[状态 %d],请重试。", status)
+		msg = fmt.Sprintf("刷新附近苹果设备失败（状态 %d），请重试。", status)
 	}
 	if detail != "" {
 		msg += " " + detail
