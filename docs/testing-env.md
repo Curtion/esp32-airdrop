@@ -46,6 +46,17 @@ idf.py -B $off -D IDF_TARGET=esp32c5 -D "SDKCONFIG=$off/sdkconfig" -D "SDKCONFIG
 
 两份 `config/sdkconfig.json` 应仅有 `BRIDGE_AES_GCM_ACCEL` 一项不同。开启镜像的 `esp32-airdrop.map` 中，`__wrap_esp_aes_gcm_crypt_and_tag`、`__wrap_esp_aes_gcm_auth_decrypt` 和 `__wrap_esp_aes_crypt_cbc` 来自 `main/aes_accel.cpp`；关闭镜像的三个 AES 入口都来自 ESP-IDF。记录每份 `esp32-airdrop.bin` 的 SHA-256 以对应实机轮次。
 
+### 1.2 构建 Windows 上位机
+
+在 `pc/` 目录运行。首次构建时安装与 `go.mod` 版本一致的 MyGo CLI。
+
+```powershell
+go install github.com/egoist/mygo/cmd/mygo@v0.11.1
+mygo build -platform windows/amd64 -skip-installer
+```
+
+成品位于 `build/pc-host/windows-amd64/esp32-airdrop.exe`（相对仓库根目录）。MyGo 将 `pc/assets/app.png` 转成多尺寸 Windows 图标并嵌入 EXE。托盘使用 `pc/tray.png`。
+
 ---
 
 ## 2. 桥接器硬件与串口约定

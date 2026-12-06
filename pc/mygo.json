@@ -1,0 +1,9 @@
+{
+  "name": "esp32-airdrop",
+  "identifier": "io.github.curtion.esp32-airdrop",
+  "icon": "assets/app.png",
+  "out": "../build/pc-host",
+  "windows": {
+    "displayName": "隔空投送"
+  }
+}

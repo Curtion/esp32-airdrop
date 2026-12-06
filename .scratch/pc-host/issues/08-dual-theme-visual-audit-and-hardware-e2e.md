@@ -29,5 +29,5 @@
 - 规范审查的两项协议问题与一项终态类型建议、规格审查的三项问题（其中一项与规范审查重合）已在 `9b1b52e` 修复。加入慢盘停顿、探测和空闲坏帧告警、过期取消及 Windows 文件共享下 ACK 失败回滚的回归。旧历史 JSON 可直接读取。
 - 950,333 字节的接收在工作线程暂停 17 秒时仍收到至少两次 PONG，并可读取 STATS；恢复后落盘内容逐字节相同。真实 NTFS 发布锁另案覆盖。对于更长的暂存阻塞，约 1 MiB 的待写队列填满后，同一 USB IN 中的后续控制回复须等待腾出空间；独立 PING 与本地取消仍可运行。4 MiB 满队列用例验证本地取消和不误报存储失败。
 - 集成提交 `0bc319e` 上，Windows 的 Go 测试及子测试 133 项通过、零跳过，`go vet ./...` 通过。既有 Python 回归 66 项通过。对最终代码重新生成 72 张图，逐张 SHA-256 与已审阅版本相同。
-- 正式 Windows amd64 GUI 成品共 12,668,416 字节，`CGO_ENABLED=0`，构建信息 `vcs.modified=false`，SHA-256 为 `a53a160326058aee3f8e997b83f950cfbf36b3eee3cf832b61d6fd1e66223825`。从 `pc/` 在 PowerShell 运行 `$env:CGO_ENABLED='0'` 后执行 `go build -trimpath -ldflags '-s -w -H=windowsgui' -o ../build/pc-host/esp32-airdrop.exe .` 可构建成品。
+- 本轮验收的 Windows amd64 GUI 成品共 12,668,416 字节，`CGO_ENABLED=0`，构建信息 `vcs.modified=false`，SHA-256 为 `a53a160326058aee3f8e997b83f950cfbf36b3eee3cf832b61d6fd1e66223825`。当前发布流程见[构建 Windows 上位机](../../../docs/testing-env.md#12-构建-windows-上位机)。
 - 修复后的正式成品静默启动并从托盘接收 Mac 原生批次。8,193 字节重名文件及 3,145,767 字节随机文件均通过双摘要核验，后者 CRC-32 为 `c3bf1565`，SHA-256 为 `52d9a3b1932e399cc1ef6b7534c36152fc9c9a845402fb68be935a862b8ec466`。Windows 通知库记录本批次的标题和实际文件名。重启后的原生可访问树保留此前双向成功记录，托盘退出 195 毫秒后外部独占打开 COM9，桥接器返回无活动会话。Mac 下载目录内三份已核对摘要的发送样本移入废纸篓。
