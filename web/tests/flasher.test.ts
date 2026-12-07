@@ -24,7 +24,7 @@ test('浏览器无法刷写时仍可查看正式版并下载匹配上位机', as
   expect(page.text()).toContain('2026')
   expect(page.text()).toContain('ESP32-C5')
   expect(page.get('a[href="' + manifest.releaseUrl + '"]').text()).toContain('发行说明')
-  expect(page.get('a[href="' + manifest.host.windowsAmd64Url + '"]').text()).toContain('上位机')
+  expect(page.get('a[href="' + manifest.host.windowsAmd64Url + '"]').attributes('aria-label')).toContain('上位机')
   expect(page.text()).toMatch(/桌面版 Chrome.*Edge/)
   expect(page.get('button.flash').element).toHaveProperty('disabled', true)
 })
@@ -142,7 +142,7 @@ test('取消选口静默返回就绪态', async () => {
   const { page } = await ready(serial)
   await page.get('button.flash').trigger('click')
   await vi.waitFor(() => expect(page.get('button.flash').element).toHaveProperty('disabled', false))
-  expect(page.text()).toContain('等待刷写')
+  expect(page.find('.progress-area').exists()).toBe(false)
   expect(page.find('[role="alert"]').exists()).toBe(false)
 })
 

@@ -36,17 +36,17 @@ func TestSettingsPersistAllSixPreferences(t *testing.T) {
 		}
 	}
 	click("设置")
-	waitText(t, c, tt, "开机自启动", "默认保存目录", "接收方式", "手动接受", "自动接受", "显示接收浮窗", "接收完成后自动打开文件夹", "外观主题", "跟随系统", "浅色", "深色")
-	click("开机自启动")
+	waitText(t, c, tt, "开机自启", "保存目录", "接收方式", "手动接受", "自动接受", "显示接收浮窗", "接收后自动打开文件夹", "外观", "跟随系统", "浅色", "深色")
+	click("开机自启")
 	if !shell.login || !shell.tray.Login {
 		t.Fatal("设置与托盘的开机自启动不一致")
 	}
-	click("选择目录")
+	click("更改")
 	waitText(t, c, tt, dest)
 	click("深色")
 	click("自动接受")
 	click("显示接收浮窗")
-	click("接收完成后自动打开文件夹")
+	click("接收后自动打开文件夹")
 	// Opening config.json while Windows is replacing it can deny the rename.
 	// The controller publishes these preferences after the atomic save succeeds.
 	deadline := time.NewTimer(2 * time.Second)
@@ -83,7 +83,7 @@ func TestSettingsPersistAllSixPreferences(t *testing.T) {
 	if tt.Image().RGBAAt(2, 2) != dark || tt.Image().RGBAAt(2, 340) != (color.RGBA{0x14, 0x16, 0x18, 255}) || diag.Image().RGBAAt(2, 2) != dark {
 		t.Fatal("主窗口与诊断窗口没有即时应用已选主题")
 	}
-	if tt.HasText("外观主题") {
+	if tt.HasText("外观") {
 		t.Fatal("Escape 未关闭设置")
 	}
 }
@@ -124,11 +124,11 @@ func TestStartupLoadsDarkAppearanceAndLeavesSystemLoginPreferenceAlone(t *testin
 		t.Fatal("打开设置时托盘未同步系统启动项")
 	}
 	shell.loginErr = os.ErrPermission
-	if err := tt.Click("开机自启动"); err != nil {
+	if err := tt.Click("开机自启"); err != nil {
 		t.Fatal(err)
 	}
 	tt.syncFrame()
-	if shell.tray.Login || !tt.HasText("未能更改开机自启动，请检查系统启动应用设置："+os.ErrPermission.Error()) {
+	if shell.tray.Login || !tt.HasText("未能更改开机自启，请检查系统启动应用设置："+os.ErrPermission.Error()) {
 		t.Fatal("系统拒绝写入时应恢复勾选状态并说明原因", tt.Texts())
 	}
 }
@@ -141,7 +141,7 @@ func TestFailedPreferenceSaveRestoresSelectedControls(t *testing.T) {
 		{"深色", false},
 		{"自动接受", false},
 		{"显示接收浮窗", true},
-		{"接收完成后自动打开文件夹", false},
+		{"接收后自动打开文件夹", false},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			dir := t.TempDir()

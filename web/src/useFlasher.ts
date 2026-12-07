@@ -33,6 +33,7 @@ export function useFlasher(serial: SerialAdapter) {
   const logs = ref('')
   const error = ref('')
   const completed = computed(() => phase.value === 'done')
+  const active = computed(() => phase.value !== 'idle')
 
   function clearResult() {
     phase.value = 'idle'
@@ -101,5 +102,5 @@ export function useFlasher(serial: SerialAdapter) {
       busy.value = false
     }
   }
-  return { busy, stage, percent, logs, error, completed, flash, clearResult }
+  return { busy, active, stage, percent, logs, error, completed, flash, clearResult }
 }

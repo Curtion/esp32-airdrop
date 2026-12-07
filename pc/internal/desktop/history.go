@@ -19,14 +19,14 @@ func (s *Screen) recentTransfers(history func() session.History) {
 			ui.Text("最近传输").Style(st.FontSize(12.5), st.FontWeight(600))
 			countBadge(func() string { return strconv.Itoa(count.Get()) })
 			ui.Spacer()
-			ghostButton("清空记录").Key("clear-history").Disabled(func() bool { return count.Get() == 0 }).OnClick(s.controller.ClearHistory)
+			ghostButton("清空").Key("clear-history").Disabled(func() bool { return count.Get() == 0 }).OnClick(s.controller.ClearHistory)
 		})
 		ui.Show(func() bool { return history().Message != "" }, func() {
 			ui.Text(func() string { return history().Message }).Style(st.FontSize(12), st.TextColor(t.Danger)).Role(ui.RoleAlert)
 		})
 		ui.Show(func() bool { return count.Get() == 0 }, func() {
 			ui.Box().Style(st.Width(st.Fill), st.Padding(14, 12), st.Background(t.Surface), st.BorderWidth(1), st.BorderColor(t.Border), st.Radius(6)).Children(func() {
-				ui.Text("暂无传输记录").Style(st.FontSize(12), st.TextColor(t.TextMuted))
+				ui.Text("暂无记录").Style(st.FontSize(12), st.TextColor(t.TextMuted))
 			})
 		}, func() {
 			// The viewport takes the remaining height; the card inside hugs its last row.
@@ -54,10 +54,11 @@ func (s *Screen) historyRow(record session.TransferRecord, divider func() bool) 
 	if record.FileCount > 1 {
 		name = fmt.Sprintf("%s 等 %d 个文件", name, record.FileCount)
 	}
-	arrow, peer := "↓", "来自 "+record.Peer.DisplayName()
+	arrow := "↓"
 	if record.Direction == session.Sending {
-		arrow, peer = "↑", "发往 "+record.Peer.DisplayName()
+		arrow = "↑"
 	}
+	peer := record.Peer.DisplayName()
 	canAct := record.Status == session.TransferSucceeded && len(record.Paths) > 0
 	row := ui.Row().Style(st.Width(st.Fill), st.Align(st.Center), st.Gap(8), st.Padding(6, 10),
 		st.When(divider, st.BorderWidth(1, 0, 0, 0), st.BorderColor(t.Border)), st.Hover(st.Background(p.Hover)))

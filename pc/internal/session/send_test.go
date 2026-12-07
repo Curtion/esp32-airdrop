@@ -302,7 +302,7 @@ func TestSendFollowsCreditThroughWirelessDrainAndCommitsOnlyOnDone(t *testing.T)
 			t.Fatalf("SEND_START: %+v", start)
 		}
 		emitSend(t, b, id, wire.CmdAck, []byte{0, 0})
-		for i, stage := range []string{"唤醒中", "连接中", "等待对方接受", "传输中"} {
+		for i, stage := range []string{"唤醒中", "连接中", "等待接受", "传输中"} {
 			emitSend(t, b, id, wire.SendState, []byte{byte(i + 1), 0})
 			if a := c.Snapshot().Active; a == nil || a.Stage != stage || a.Direction != session.Sending || a.Peer != recipient || a.Total != uint64(len(data)) || a.Name != name || a.FileCount != 1 {
 				t.Fatalf("stage %q: %+v", stage, a)

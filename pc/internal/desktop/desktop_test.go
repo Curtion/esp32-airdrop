@@ -71,7 +71,7 @@ func waitText(t *testing.T, c *session.Controller, tt *windowTester, texts ...st
 
 func TestMissingBridgeShowsUSBInstruction(t *testing.T) {
 	c, tt := startDisplay(t, simulator.New())
-	waitText(t, c, tt, "未检测到桥接器", "请用 USB 数据线将 ESP32-C5 桥接器连接到电脑。")
+	waitText(t, c, tt, "未检测到桥接器", "请通过 USB 连接")
 }
 
 func TestConnectedBridgeShowsLiveRadioStatus(t *testing.T) {

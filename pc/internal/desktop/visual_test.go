@@ -93,7 +93,7 @@ func captureWindowState(t *testing.T, state string) {
 	case "busy":
 		waitText(t, c, tt, "端口 COM9 正被其他程序占用", "重试")
 	case "empty":
-		waitText(t, c, tt, "暂无附近苹果设备", "刷新列表")
+		waitText(t, c, tt, "暂无附近苹果设备", "刷新")
 	default:
 		name := "书房 Mac mini"
 		peers := append([]byte{2, 2, 3, 4, 5, 6, 7, 210, 3, byte(len(name))}, name...)
@@ -115,12 +115,12 @@ func captureWindowState(t *testing.T, state string) {
 			updater.Check(false)
 			synctest.Wait()
 			tt.syncFrame()
-			waitText(t, c, tt, "发现新版本 v0.2.0", "更新说明", "更新并重启")
+			waitText(t, c, tt, "新版本 v0.2.0", "更新说明", "更新并重启")
 		case "settings":
 			if err := tt.Click("设置"); err != nil {
 				t.Fatal(err)
 			}
-			waitText(t, c, tt, "默认保存目录", "外观主题", "软件更新", "检查更新", "完成")
+			waitText(t, c, tt, "保存目录", "外观", "更新", "检查", "完成")
 		case "diagnostics":
 			sizes = []image.Point{{X: 760, Y: 540}, {X: 680, Y: 460}}
 			c.SetDiagnosticsOpen(true)
@@ -208,9 +208,9 @@ func renderWindowState(t *testing.T, tt *windowTester, state, theme string, size
 	if state == "authorization" || state == "update" || state == "settings" {
 		labels := []string{"拒绝", "接受"}
 		if state == "update" {
-			labels = []string{"发现新版本 v0.2.0", "更新说明", "更新并重启", "收起更新提示"}
+			labels = []string{"新版本 v0.2.0", "更新说明", "更新并重启", "收起更新提示"}
 		} else if state == "settings" {
-			labels = []string{"开机自启动", "选择目录", "手动接受", "自动接受", "显示接收浮窗", "接收完成后自动打开文件夹", "跟随系统", "浅色", "深色", "软件更新", "检查更新", "完成"}
+			labels = []string{"开机自启", "更改", "手动接受", "自动接受", "显示接收浮窗", "接收后自动打开文件夹", "跟随系统", "浅色", "深色", "更新", "检查", "完成"}
 		}
 		for _, label := range labels {
 			b, ok := tt.Find(label)

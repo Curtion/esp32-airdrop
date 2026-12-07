@@ -483,7 +483,7 @@ func (s *Screen) updateBanner() {
 		case UpdateAvailable:
 			ui.Row().Key("update-banner-available").Style(style.Width(style.Fill), style.Padding(5, 12), style.Gap(6), style.Align(style.Center),
 				style.Background(controlPalette.AccentSoft), style.BorderWidth(0, 0, 1, 0), style.BorderColor(controlPalette.AccentBorder)).Children(func() {
-				ui.Text(func() string { return "发现新版本 v" + s.update.Get().AvailableVersion }).
+				ui.Text(func() string { return "新版本 v" + s.update.Get().AvailableVersion }).
 					Style(style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.FontSize(12), style.FontWeight(600), style.TextColor(style.Palette.Accent))
 				ui.Show(func() bool { return s.OpenURL != nil }, func() {
 					ghostButton("更新说明").OnClick(func() { s.openReleaseNotes(s.update.Peek().AvailableVersion) })
@@ -505,7 +505,7 @@ func (s *Screen) updateBanner() {
 			ui.Column().Key("update-banner-installing").Style(style.Width(style.Fill), style.Padding(6, 12), style.Gap(4),
 				style.Background(controlPalette.AccentSoft), style.BorderWidth(0, 0, 1, 0), style.BorderColor(controlPalette.AccentBorder)).Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-					ui.Text(func() string { return "正在更新至 v" + s.update.Get().AvailableVersion }).
+					ui.Text(func() string { return "更新至 v" + s.update.Get().AvailableVersion }).
 						Style(style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.FontSize(12), style.FontWeight(600), style.TextColor(style.Palette.Accent))
 					ui.Text(func() string { return updateProgressText(s.update.Get()) }).
 						Style(style.Font("Consolas"), style.FontSize(11), style.TextColor(style.Palette.TextMuted))
@@ -520,9 +520,9 @@ func (s *Screen) updateBanner() {
 				ui.Text(func() string {
 					ver := s.update.Get().AvailableVersion
 					if busy() {
-						return "v" + ver + " 已就绪，待传输结束后重启"
+						return "v" + ver + " 待传输后重启"
 					}
-					return "v" + ver + " 已安装，重启后生效"
+					return "v" + ver + " 已就绪"
 				}).Style(style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.FontSize(12), style.FontWeight(600), style.TextColor(style.Palette.Success))
 				compactActionButton("立即重启", true, false).Key("update-relaunch").Disabled(busy).
 					Tooltip(func() string {
@@ -558,13 +558,13 @@ func (s *Screen) updateSettingsSection() {
 	}
 	ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-			ui.Text("软件更新").Style(style.FontSize(12), style.FontWeight(500), style.TextColor(style.Palette.TextMuted))
+			ui.Text("更新").Style(style.FontSize(12), style.FontWeight(500), style.TextColor(style.Palette.TextMuted))
 			ui.Text(versionLabel).Style(style.Font("Consolas"), style.FontSize(11.5), style.TextColor(style.Palette.TextMuted))
 			ui.Spacer()
 			ui.DynamicOn(func() UpdatePhase { return s.update.Get().Phase }, func(phase UpdatePhase) {
 				switch phase {
 				case UpdateUnavailable:
-					compactActionButton("检查更新", false, true).Key("settings-check-update").
+					compactActionButton("检查", false, true).Key("settings-check-update").
 						Tooltip(func() string { return s.update.Get().Message })
 				case UpdateChecking:
 					compactActionButton("检查中…", false, true).Key("settings-check-update")
@@ -580,7 +580,7 @@ func (s *Screen) updateSettingsSection() {
 					compactActionButton("立即重启", true, false).Key("settings-relaunch-update").Disabled(busy).
 						OnClick(s.relaunchForUpdate)
 				default:
-					compactActionButton("检查更新", false, false).Key("settings-check-update").OnClick(func() {
+					compactActionButton("检查", false, false).Key("settings-check-update").OnClick(func() {
 						if s.updater != nil {
 							s.updater.Check(true)
 						}
@@ -624,9 +624,9 @@ func (s *Screen) updateSettingsSection() {
 					ui.Text(func() string {
 						ver := s.update.Get().AvailableVersion
 						if busy() {
-							return "发现新版本 v" + ver + "（传输完成后可更新）"
+							return "新版本 v" + ver + "（传输后可更新）"
 						}
-						return "发现新版本 v" + ver
+						return "新版本 v" + ver
 					}).Style(style.Grow(1), style.MinWidth(0), style.FontSize(11.5), style.TextColor(style.Palette.Accent))
 					ui.Show(func() bool { return s.OpenURL != nil }, func() {
 						ghostButton("更新说明").OnClick(func() { s.openReleaseNotes(s.update.Peek().AvailableVersion) })
@@ -634,15 +634,15 @@ func (s *Screen) updateSettingsSection() {
 				})
 			case UpdateInstalling:
 				ui.Text(func() string {
-					return "正在更新至 v" + s.update.Get().AvailableVersion + " · " + updateProgressText(s.update.Get())
+					return "更新至 v" + s.update.Get().AvailableVersion + " · " + updateProgressText(s.update.Get())
 				}).Style(style.FontSize(11.5), style.TextColor(style.Palette.Accent))
 			case UpdateReady:
 				ui.Text(func() string {
 					ver := s.update.Get().AvailableVersion
 					if busy() {
-						return "v" + ver + " 已就绪，待传输结束后可重启"
+						return "v" + ver + " 待传输后重启"
 					}
-					return "v" + ver + " 已安装，重启后生效"
+					return "v" + ver + " 已就绪"
 				}).Style(style.FontSize(11.5), style.TextColor(style.Palette.Success))
 			case UpdateFailed:
 				ui.Text(func() string { return s.update.Get().Message }).Role(ui.RoleAlert).

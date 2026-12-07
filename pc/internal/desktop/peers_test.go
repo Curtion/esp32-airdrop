@@ -43,14 +43,24 @@ func TestAppleDevicesFollowFullSnapshots(t *testing.T) {
 	if err := b.Emit(wire.Frame{Type: wire.PeerList, Payload: snapshot}); err != nil {
 		t.Fatal(err)
 	}
-	waitText(t, c, tt, "附近苹果设备", "2 台", "客厅", "未命名苹果设备 (AB:CD)", "仅新协议广播", "-40 dBm", "-81 dBm", "单个文件")
+	waitText(t, c, tt, "附近苹果设备", "2", "客厅", "未命名苹果设备 (AB:CD)", "仅新协议")
+	if tt.HasText("隔空投送") || tt.HasText("-40 dBm") || tt.HasText("单个文件") || tt.HasExactText("发文件") {
+		t.Fatalf("redundant peer copy remains visible when idle: %q", tt.Texts())
+	}
+	row, ok := tt.Find("向 客厅 发文件")
+	if !ok {
+		t.Fatal("missing named peer row")
+	}
+	tt.MoveTo(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
+	waitText(t, c, tt, "发文件")
+	tt.MoveTo(ui.Point{})
 
 	renamed := append([]byte{1, 2, 3, 4, 5, 0xab, 0xcd, 200, 1, 6}, "书房"...)
 	if err := b.Emit(wire.Frame{Type: wire.PeerList, Payload: renamed}); err != nil {
 		t.Fatal(err)
 	}
-	waitText(t, c, tt, "1 台", "书房", "-56 dBm")
-	if tt.HasText("客厅") || tt.HasText("未命名苹果设备") || tt.HasText("仅新协议广播") {
+	waitText(t, c, tt, "1", "书房")
+	if tt.HasText("客厅") || tt.HasText("未命名苹果设备") || tt.HasText("仅新协议") {
 		t.Fatalf("replaced entries remain visible: %q", tt.Texts())
 	}
 	ports.Remove(port)
@@ -79,11 +89,11 @@ func TestRefreshEmptyListAndRequestNewNames(t *testing.T) {
 	ports := simulator.New()
 	b := ports.Add(serial.Port{Name: "COM7", Serial: "A"}, "桌边桥接器")
 	c, tt := startDisplay(t, ports)
-	waitText(t, c, tt, "0 台", "Wi-Fi", "蓝牙", "允许被发现", "刷新列表")
+	waitText(t, c, tt, "0", "开启隔空投送后点“刷新”", "刷新")
 	if tt.HasText("重新查名") {
 		t.Fatalf("legacy button label still displayed: %q", tt.Texts())
 	}
-	if err := tt.Click("刷新列表"); err != nil {
+	if err := tt.Click("刷新"); err != nil {
 		t.Fatal(err)
 	}
 	refresh := waitRefresh(t, b, 0)
@@ -91,12 +101,12 @@ func TestRefreshEmptyListAndRequestNewNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	// After ACK, the list refresh keeps spinning until the list changes or the window expires.
-	waitBusy(t, c, tt, "刷新列表", true)
+	waitBusy(t, c, tt, "刷新", true)
 	if !tt.FrameRequested() {
 		t.Fatal("expected active animation frames during list refresh")
 	}
-	if info, ok := tt.AccessNamed("刷新列表"); !ok || !info.Disabled {
-		t.Fatalf("expected 刷新列表 disabled during observation, got ok=%v info=%+v", ok, info)
+	if info, ok := tt.AccessNamed("刷新"); !ok || !info.Disabled {
+		t.Fatalf("expected 刷新 disabled during observation, got ok=%v info=%+v", ok, info)
 	}
 	if info, ok := tt.AccessNamed("更多刷新选项"); !ok || !info.Disabled {
 		t.Fatalf("expected 更多刷新选项 disabled during observation, got ok=%v info=%+v", ok, info)
@@ -108,11 +118,11 @@ func TestRefreshEmptyListAndRequestNewNames(t *testing.T) {
 	if err := b.Emit(wire.Frame{Type: wire.PeerList, Payload: snapshot}); err != nil {
 		t.Fatal(err)
 	}
-	waitText(t, c, tt, "Mac", "仅新协议广播")
-	waitBusy(t, c, tt, "刷新列表", false)
+	waitText(t, c, tt, "Mac", "仅新协议")
+	waitBusy(t, c, tt, "刷新", false)
 
 	// Open the compact menu and trigger "更新名称".
-	refreshRect, okA := tt.Find("刷新列表")
+	refreshRect, okA := tt.Find("刷新")
 	moreRect, okB := tt.Find("更多刷新选项")
 	if !okA || !okB || refreshRect.H != moreRect.H {
 		t.Fatalf("refresh split buttons height mismatch: refresh=%v more=%v", refreshRect, moreRect)
@@ -144,7 +154,7 @@ func TestRefreshEmptyListAndRequestNewNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitText(t, c, tt, newName)
-	waitBusy(t, c, tt, "刷新列表", false)
+	waitBusy(t, c, tt, "刷新", false)
 	if info, ok := tt.AccessNamed("向 书房 Mac 发文件"); !ok || info.Busy {
 		t.Fatalf("name spinner stayed visible after name updated: ok=%v info=%+v", ok, info)
 	}
@@ -173,7 +183,7 @@ func TestRefreshErrorsShowToastPreserveNearbyDevicesAndAllowRetry(t *testing.T) 
 	if !ok {
 		t.Fatal("missing nearby heading")
 	}
-	if err := tt.Click("刷新列表"); err != nil {
+	if err := tt.Click("刷新"); err != nil {
 		t.Fatal(err)
 	}
 	refresh := waitRefresh(t, b, 0)
@@ -183,7 +193,7 @@ func TestRefreshErrorsShowToastPreserveNearbyDevicesAndAllowRetry(t *testing.T) 
 	if err := b.Emit(wire.Frame{Type: wire.CmdAck, ID: refresh.ID, Payload: []byte{5, 0}}); err != nil {
 		t.Fatal(err)
 	}
-	waitText(t, c, tt, "传输结束后", "Mac", "1 台")
+	waitText(t, c, tt, "传输结束后", "Mac", "1")
 	// Error Toast must not shift the main section heading vertically.
 	if headerAfter, _ := tt.Find("附近苹果设备"); headerAfter != headerBefore {
 		t.Fatalf("error toast shifted heading from %v to %v", headerBefore, headerAfter)
@@ -218,7 +228,7 @@ func TestManualRefreshHighlightsUpdatedRowBorderAndAllowsEmptyNameRefresh(t *tes
 	b := ports.Add(serial.Port{Name: "COM7", Serial: "A"}, "桌边桥接器")
 	c, tt := startDisplay(t, ports)
 	c.SetTheme("light")
-	waitText(t, c, tt, "0 台", "刷新列表")
+	waitText(t, c, tt, "0", "刷新")
 
 	// Empty list still allows "更新名称" via the dropdown menu.
 	if err := tt.Click("更多刷新选项"); err != nil {
@@ -231,7 +241,7 @@ func TestManualRefreshHighlightsUpdatedRowBorderAndAllowsEmptyNameRefresh(t *tes
 	if err := b.Emit(wire.Frame{Type: wire.CmdAck, ID: req.ID, Payload: []byte{0, 0}}); err != nil {
 		t.Fatal(err)
 	}
-	waitBusy(t, c, tt, "刷新列表", true)
+	waitBusy(t, c, tt, "刷新", true)
 
 	// Newly discovered named legacy peer finishes the round early and flashes SignalBlue.
 	name := "书房 Mac"
@@ -240,7 +250,7 @@ func TestManualRefreshHighlightsUpdatedRowBorderAndAllowsEmptyNameRefresh(t *tes
 		t.Fatal(err)
 	}
 	waitText(t, c, tt, name)
-	waitBusy(t, c, tt, "刷新列表", false)
+	waitBusy(t, c, tt, "刷新", false)
 
 	// Keep the pointer off the row so the hover border does not mask the flash.
 	tt.MoveTo(ui.Point{})
@@ -285,7 +295,7 @@ func TestManualRefreshHighlightsUpdatedRowBorderAndAllowsEmptyNameRefresh(t *tes
 	var begin [24]byte
 	copy(begin[:6], []byte{2, 3, 4, 5, 6, 7})
 	beginReceive(t, b, c, 0x80000001, begin[:])
-	waitText(t, c, tt, "正在接收")
+	waitText(t, c, tt, "接收中")
 	row, ok = tt.Find("向 书房 MacBook 发文件")
 	if !ok {
 		t.Fatal("missing peer row during receive")

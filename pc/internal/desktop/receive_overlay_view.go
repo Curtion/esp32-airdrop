@@ -130,11 +130,9 @@ func (o *ReceiveOverlay) draw(c *ui.Context, d overlayContent, hovered *ui.Signa
 					ui.Text(d.detail).Tooltip(d.detail).Style(style.Width(style.Fill), style.MaxLines(1), style.TextColor(color), style.FontSize(11.5))
 					return
 				}
-				size := formatBytes(d.Total)
-				if d.stage == overlayAsk && d.Total == 0 {
-					size = "大小未知"
+				if d.Total > 0 || d.stage != overlayAsk {
+					ui.Text(formatBytes(d.Total)).Style(overlayNumber, style.TextColor(style.Palette.TextMuted))
 				}
-				ui.Text(size).Style(overlayNumber, style.TextColor(style.Palette.TextMuted))
 			})
 			switch d.stage {
 			case overlayAsk:
@@ -185,7 +183,7 @@ func (o *ReceiveOverlay) progressBody() {
 			ui.Text(func() string {
 				d := o.content.Get()
 				if d.Total == 0 {
-					return formatBytes(d.Bytes) + " / 大小未知"
+					return formatBytes(d.Bytes)
 				}
 				return formatBytes(d.Bytes) + " / " + formatBytes(d.Total)
 			}).Style(overlayNumber, style.Grow(1), style.MinWidth(0), style.MaxLines(1))

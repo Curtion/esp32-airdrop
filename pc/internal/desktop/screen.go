@@ -158,7 +158,9 @@ func (s *Screen) offlineDeck(c *ui.Context) {
 	ui.Column().Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(4), style.Background(style.Palette.Surface),
 		style.BorderWidth(1), style.BorderColor(controlPalette.BorderStrong), style.Radius(6)).Children(func() {
 		ui.Text(func() string { return display().heading }).Style(style.FontSize(13), style.FontWeight(600))
-		ui.Text(func() string { return display().hint }).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+		ui.Show(func() bool { return display().hint != "" }, func() {
+			ui.Text(func() string { return display().hint }).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+		})
 		ui.Show(func() bool { return s.state.Get().Phase == session.Choosing }, func() {
 			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6), style.Padding(4, 0, 0, 0)).Children(func() {
 				ui.For(func() []session.Bridge { return s.state.Get().Bridges }, func(b session.Bridge) session.Bridge { return b }, func(b session.Bridge) {
@@ -186,9 +188,9 @@ func describe(state session.Snapshot, t *ui.Theme) connectionDisplay {
 	case session.Connected:
 		return connectionDisplay{status: "就绪", led: t.Success}
 	case session.Disconnected:
-		return connectionDisplay{"已断开", "串口已释放", "自动连接已暂停。点击“连接”即可恢复会话。", t.TextMuted}
+		return connectionDisplay{"已断开", "串口已释放，点击“连接”恢复", "", t.TextMuted}
 	case session.Choosing:
-		return connectionDisplay{"等待选择", "选择桥接器", "检测到多个桥接器。选择本次使用的桥接器。", t.Warning}
+		return connectionDisplay{"等待选择", "选择桥接器", "", t.Warning}
 	case session.Busy:
 		return connectionDisplay{"端口忙碌", "串口被占用", state.Message, t.Warning}
 	case session.Incompatible:
@@ -196,9 +198,9 @@ func describe(state session.Snapshot, t *ui.Theme) connectionDisplay {
 	case session.Failed:
 		return connectionDisplay{"连接失败", "无法连接桥接器", state.Message, t.Danger}
 	case session.Connecting:
-		return connectionDisplay{"连接中", "正在连接桥接器", "正在通过 " + state.Port.Name + " 建立会话。", t.Warning}
+		return connectionDisplay{"连接中", "正在连接 " + state.Port.Name + "…", "", t.Warning}
 	default:
-		return connectionDisplay{"等待接入", "未检测到桥接器", "请用 USB 数据线将 ESP32-C5 桥接器连接到电脑。", t.TextMuted}
+		return connectionDisplay{"等待接入", "未检测到桥接器", "请通过 USB 连接", t.TextMuted}
 	}
 }
 

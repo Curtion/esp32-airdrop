@@ -70,8 +70,7 @@ func (s *Screen) directoryBar() {
 	path := func() string { return s.state.Get().SaveDir }
 	ui.Row().Style(style.Width(style.Fill), style.Height(32), style.Align(style.Center), style.Padding(0, 12), style.Gap(6),
 		style.Background(style.Palette.Surface), style.BorderColor(style.Palette.Border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
-		ui.Icon(iconFolder).Style(style.Width(13), style.Height(13), style.TextColor(style.Palette.TextMuted))
-		ui.Text("保存目录").Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted))
+		ui.Icon(iconFolder).Label("保存目录").Tooltip("保存目录").Style(style.Width(13), style.Height(13), style.TextColor(style.Palette.TextMuted))
 		ui.Text(path).Style(style.FontSize(11.5), style.Grow(1), style.MinWidth(0), style.MaxLines(1)).TruncateStart().Tooltip(path)
 		ghostButton("打开").Key("open-dir").Disabled(func() bool { return path() == "" }).OnClick(s.OpenSaveDirectory)
 		ghostButton("更改").Key("change-dir").OnClick(func() { s.changeDirectory(path()) })

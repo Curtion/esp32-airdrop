@@ -167,14 +167,14 @@ func TestClearRecentTransfersPersistsEmptyListAndPreservesFiles(t *testing.T) {
 	c, tt, stop := offlineHistory(t, cfg, &fileShell{})
 	defer stop()
 	waitText(t, c, tt, "原文件.txt")
-	if err := tt.Click("清空记录"); err != nil {
+	if err := tt.Click("清空"); err != nil {
 		t.Fatal(err)
 	}
-	waitText(t, c, tt, "暂无传输记录")
+	waitText(t, c, tt, "暂无记录")
 	stop()
 	offline, view, stopOffline := offlineHistory(t, cfg, &fileShell{})
 	stopOffline()
-	waitText(t, offline, view, "暂无传输记录")
+	waitText(t, offline, view, "暂无记录")
 	if rows := offline.History().Records; len(rows) != 0 {
 		t.Fatalf("history restored after clear: %+v", rows)
 	}

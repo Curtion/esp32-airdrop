@@ -3,6 +3,7 @@ package desktop
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/Curtion/esp32-airdrop/pc/internal/session"
@@ -64,24 +65,24 @@ func (s *Screen) nearby(c *ui.Context, state func() session.Snapshot) {
 		ui.Text("附近苹果设备").Style(st.FontSize(12.5), st.FontWeight(600))
 		ui.Box().Style(st.Height(18), st.Padding(0, 6), st.Align(st.Center), st.Justify(st.Center),
 			st.Background(t.Surface), st.BorderWidth(1), st.BorderColor(t.Border), st.Radius(9)).Children(func() {
-			ui.Text(func() string { return fmt.Sprintf("%d 台", count()) }).Style(st.FontSize(11), st.TextColor(t.TextMuted), st.FontFeatures("tnum")).
+			ui.Text(func() string { return strconv.Itoa(count()) }).Style(st.FontSize(11), st.TextColor(t.TextMuted), st.FontFeatures("tnum")).
 				ContentTransition(ui.ContentTransition{Numeric: true, Animation: ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut}})
 		})
 		ui.Spacer()
 		ui.Row().Style(st.Gap(2), st.Align(st.Center)).Children(func() {
-			ui.ButtonBase().Key("refresh-peers").Label("刷新列表").Tooltip("立即重新探测附近苹果设备").Disabled(busy).Busy(refreshing).
+			ui.ButtonBase().Key("refresh-peers").Label("刷新").Tooltip("刷新附近苹果设备").Disabled(busy).Busy(refreshing).
 				Style(buttonStyle, st.Height(22), st.Padding(0, 7), st.Direction(st.Horizontal), st.Gap(4)).
 				OnClick(func() { s.controller.RefreshPeers(false) }).Children(func() {
 				ui.Show(refreshing, func() { ui.Spinner().Style(st.Width(11), st.Height(11)).Label("正在刷新附近苹果设备") }, func() {
 					ui.Icon(iconRefresh).Style(st.Width(12), st.Height(12))
 				})
-				ui.Text("刷新列表").Style(st.FontSize(11.5))
+				ui.Text("刷新").Style(st.FontSize(11.5))
 			})
 			ui.ButtonBase().Key("refresh-more").Label("更多刷新选项").Tooltip("更多刷新选项").Disabled(busy).
 				Style(buttonStyle, st.Width(22), st.Height(22)).Children(func() {
 				ui.Icon(iconChevronDown).Style(st.Width(12), st.Height(12))
 			}).PopoverMenuButton(func(m *ui.Menu) {
-				m.Item("更新名称").Subtitle("重新读取苹果设备名称").OnClick(func() { s.controller.RefreshPeers(true) })
+				m.Item("更新名称").OnClick(func() { s.controller.RefreshPeers(true) })
 			}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideBottom, Align: st.End}})
 		})
 	})
@@ -116,7 +117,7 @@ func (s *Screen) nearby(c *ui.Context, state func() session.Snapshot) {
 				}), st.Radius(6),
 				peerEmptyTransition, st.Enter(st.Opacity(0)), st.Exit(st.Opacity(0))).Children(func() {
 				ui.Text("暂无附近苹果设备").Style(st.FontSize(13), st.FontWeight(600))
-				ui.Text("请在苹果设备上开启 Wi-Fi 和蓝牙，并在隔空投送设置中允许被发现，然后点击“刷新列表”。").Style(st.FontSize(12), st.TextColor(t.TextMuted))
+				ui.Text("开启隔空投送后点“刷新”").Style(st.FontSize(12), st.TextColor(t.TextMuted))
 			})
 		}, func() {
 			cols := func() int {
@@ -132,24 +133,10 @@ func (s *Screen) nearby(c *ui.Context, state func() session.Snapshot) {
 					})
 				})
 			}
-			ui.Show(func() bool { return (cols() == 2 && count() > 4) || (cols() == 1 && count() > 3) }, func() {
+			ui.Show(func() bool { return (cols() == 2 && count() > 6) || (cols() == 1 && count() > 3) }, func() {
 				ui.ScrollView().Key("peers-scroll").Style(st.Width(st.Fill), st.Height(140)).Children(grid)
 			}, grid)
 		})
-	})
-	ui.Show(func() bool { return count() > 0 }, func() {
-		ui.Text(func() string {
-			v := state()
-			switch {
-			case v.PendingReceive != nil:
-				return "有待确认的接收请求，处理后可再发送。"
-			case v.ReservedReceive != nil:
-				return "正在等待接收，完成后可再发送。"
-			case v.Active != nil:
-				return "传输进行中，完成后可再发送。"
-			}
-			return "将单个文件拖到苹果设备上即可发送。"
-		}).Style(st.TextColor(t.TextMuted), st.FontSize(11))
 	})
 }
 
@@ -209,40 +196,47 @@ func (s *Screen) peerRow(c *ui.Context, peer *ui.Store[wire.Peer], state func() 
 			return rowColors{t.Border, t.Surface}
 		}
 	})
-	row := ui.ButtonBase().Label(func() string { return "向 " + name() + " 发文件" }).Disabled(busy).DimDisabled(false).Busy(pending).
+	tip := func() string {
+		cur := peer.Get()
+		return fmt.Sprintf("%s · %d dBm · 点击或拖入文件发送", cur.DisplayName(), cur.RSSI)
+	}
+	statusNote := func() string {
+		flags := peer.Get().Flags
+		switch {
+		case flags&wire.LegacyAirDrop != 0:
+			return ""
+		case flags&wire.Prepair != 0:
+			return "仅新协议"
+		default:
+			return "未就绪"
+		}
+	}
+	row := ui.ButtonBase().Label(func() string { return "向 " + name() + " 发文件" }).Tooltip(tip).Disabled(busy).DimDisabled(false).Busy(pending).
 		OnHover(hover.Set).OnPress(press.Set).
-		Style(st.Direction(st.Vertical), st.Width(st.Fill), st.Gap(4), st.Padding(7, 9), st.Radius(6),
+		Style(st.Direction(st.Vertical), st.Justify(st.Center), st.Width(st.Fill), st.Gap(2), st.Padding(8, 9), st.Radius(6),
 			st.Background(func() st.Color { return colors.Get().background }), st.BorderWidth(1),
 			st.BorderColor(func() st.Color { return colors.Get().border }), peerRowTransition,
 			st.Enter(st.Opacity(0), st.Y(-4)), st.Exit(st.Opacity(0), st.Y(-4), st.Collapse(true)))
 	row.Children(func() {
 		ui.Row().Style(st.Width(st.Fill), st.Align(st.Center), st.Gap(6)).Children(func() {
 			signalMeter(c, peer)
-			ui.Text(name).Style(st.FontSize(12.5), st.FontWeight(500), st.MaxLines(1), st.Grow(1), st.MinWidth(0)).Tooltip(name).
+			ui.Text(name).Style(st.FontSize(12.5), st.FontWeight(500), st.MaxLines(1), st.Grow(1), st.MinWidth(0)).
 				ContentTransition(ui.ContentTransition{Morph: true, Animation: ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut}})
 			ui.Show(pending, func() {
 				ui.Spinner().Style(st.Width(11), st.Height(11)).Label(func() string { return "正在更新 " + name() + " 的名称" })
+			}, func() {
+				ui.Show(func() bool { return !busy() && (dragging.Get() || hover.Get()) }, func() {
+					ui.Text(func() string {
+						if dragging.Get() {
+							return "松手发送"
+						}
+						return "发文件"
+					}).Style(st.Shrink(0), st.FontSize(11), st.FontWeight(500), st.TextColor(t.Accent))
+				})
 			})
 		})
-		ui.Row().Style(st.Width(st.Fill), st.Align(st.Center), st.Gap(6)).Children(func() {
-			ui.Text(func() string {
-				flags := peer.Get().Flags
-				switch {
-				case flags&wire.LegacyAirDrop != 0:
-					return "隔空投送"
-				case flags&wire.Prepair != 0:
-					return "仅新协议广播"
-				default:
-					return "尚未发现投送服务"
-				}
-			}).Style(st.FontSize(11), st.TextColor(t.TextMuted), st.Grow(1), st.MinWidth(0), st.MaxLines(1))
-			ui.Text(func() string { return fmt.Sprintf("%d dBm", peer.Get().RSSI) }).Style(st.Font("Consolas"), st.FontSize(11), st.TextColor(t.TextMuted))
-			ui.Text(func() string {
-				if !busy() && dragging.Get() {
-					return "松手发送"
-				}
-				return "发文件"
-			}).Style(st.FontSize(11), st.FontWeight(500), st.TextColor(t.Accent), st.When(busy, st.TextColor(t.TextMuted)))
+		ui.Show(func() bool { return statusNote() != "" }, func() {
+			ui.Text(statusNote).Style(st.AlignSelf(st.Start), st.FontSize(11), st.TextColor(t.TextMuted), st.MaxLines(1), st.Padding(0, 0, 0, 22))
 		})
 	})
 	send := func(paths []string) {

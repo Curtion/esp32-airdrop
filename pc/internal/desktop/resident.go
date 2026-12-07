@@ -107,7 +107,7 @@ func (r *Resident) setLogin(value bool) {
 	r.login = r.shell.OpenAtLogin()
 	r.loginError = ""
 	if err != nil || r.login != value {
-		r.loginError = "未能更改开机自启动，请检查系统启动应用设置"
+		r.loginError = "未能更改开机自启，请检查系统启动应用设置"
 		if err != nil {
 			r.loginError += "：" + err.Error()
 		}

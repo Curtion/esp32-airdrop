@@ -38,7 +38,7 @@ func TestPickerAndDropUseTheSelectedPeer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			waitText(t, c, tt, "Mac", "发文件")
+			waitText(t, c, tt, "Mac")
 			row, ok := tt.Find("向 Mac 发文件")
 			if !ok {
 				t.Fatal("无法定位设备行")

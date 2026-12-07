@@ -180,12 +180,12 @@ func TestReceiveOverlayPreferenceCombinations(t *testing.T) {
 				batch := receiveBatch(0x80000001, "会议记录.pdf")
 				w.accept(batch, foreground)
 				w.requirePanel(tc.show)
-				waitText(t, w.c, w.main, "已接受，等待传输", "接收 ← 书房 Mac mini", batch.ask.Name)
+				waitText(t, w.c, w.main, "等待传输", "接收 ← 书房 Mac mini", batch.ask.Name)
 				if w.main.HasExactText("接受") || w.panel != nil && w.shell.overlayVisible && w.panel.HasExactText("接受") {
 					t.Fatal("批准后仍显示授权按钮")
 				}
 				w.begin(batch)
-				waitText(t, w.c, w.main, "正在接收", "接收 ← 书房 Mac mini", batch.ask.Name)
+				waitText(t, w.c, w.main, "接收中", "接收 ← 书房 Mac mini", batch.ask.Name)
 				if tc.show {
 					w.requirePanel(true, "接收 ← 书房 Mac mini", "会议记录.pdf", "取消")
 				} else {

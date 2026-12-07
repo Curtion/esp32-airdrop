@@ -91,7 +91,7 @@ func (r *runtime) beginSend(req sendRequest) {
 	j := &sendJob{ctx: ctx, cancel: cancel, path: path, updates: updates, id: r.l.requestID(), l: r.l, wake: make(chan struct{}, 1)}
 	r.tx, r.txUpdates = j, updates
 	r.clearPeerRefresh()
-	r.s.Active = &Transfer{ID: j.id, Direction: Sending, Peer: req.peer, Name: filepath.Base(j.path), FileCount: 1, Stage: "正在检查文件"}
+	r.s.Active = &Transfer{ID: j.id, Direction: Sending, Peer: req.peer, Name: filepath.Base(j.path), FileCount: 1, Stage: "检查中"}
 	r.sendMessage("")
 	limit := min(r.s.Info.MaxFileSize, uint64(1<<30))
 	go j.run(req.peer, limit, min(int(r.s.Info.MaxPayload), wire.MaxPayload))
@@ -249,7 +249,7 @@ func (r *runtime) sendResult(update sendUpdate) {
 		return
 	}
 	r.s.Active.Total = update.size
-	r.s.Active.Stage = "等待桥接器确认"
+	r.s.Active.Stage = "等待确认"
 	r.txAckDeadline = time.After(commandTimeout)
 	r.publish(r.s)
 }
@@ -293,7 +293,7 @@ func (r *runtime) sendAck(id uint32, status byte, detail string) {
 		return
 	}
 	j.acked = true
-	r.s.Active.Stage = "正在发起发送"
+	r.s.Active.Stage = "发起中"
 	r.publish(r.s)
 }
 
@@ -342,7 +342,7 @@ func (r *runtime) sendFrame(f wire.Frame) {
 			r.rateTime, r.rateBytes = time.Now(), 0
 		}
 		j.stage = stage
-		a.Stage = [...]string{"", "唤醒中", "连接中", "等待对方接受", "传输中"}[stage]
+		a.Stage = [...]string{"", "唤醒中", "连接中", "等待接受", "传输中"}[stage]
 		r.publish(r.s)
 	}
 }

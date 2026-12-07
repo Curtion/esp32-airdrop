@@ -48,7 +48,7 @@ func (s *Screen) transferBar() {
 		}
 		if r := view.ReservedReceive; r != nil {
 			transfer := requestTransfer(r)
-			transfer.Stage = "已接受，等待传输"
+			transfer.Stage = "等待传输"
 			return transfer
 		}
 		return session.Transfer{}
@@ -117,6 +117,6 @@ func (s *Screen) disconnectDialog() {
 		ui.AlertDialog(open, "中止当前传输？", message, ui.AlertButton{Label: "继续传输"},
 			ui.AlertButton{Label: action, Destructive: true, OnClick: func() { s.controller.CloseSession(s.confirmedTransfer, quit) }})
 	}
-	dialog(s.confirmDisconnect, "中止并断开", "当前传输进行中，确定中止并断开桥接器？", false)
-	dialog(s.confirmQuit, "中止并退出", "当前传输进行中，确定中止并退出隔空投送？", true)
+	dialog(s.confirmDisconnect, "中止并断开", "断开桥接器将中断本次传输。", false)
+	dialog(s.confirmQuit, "中止并退出", "退出将中断本次传输。", true)
 }

@@ -27,7 +27,7 @@ func TestLongHistoryPeerLeavesStatusAndTimeVisible(t *testing.T) {
 	defer stop()
 	window.Resize(360, 440)
 	waitText(t, c, window, "设备照片.jpg")
-	device, deviceOK := window.Find("来自 " + peer)
+	device, deviceOK := window.Find(peer)
 	status, statusOK := window.Find("已取消")
 	date, dateOK := window.Find("12-06 11:12")
 	size, sizeOK := window.Find("4.0 KiB")
@@ -41,7 +41,7 @@ func TestLongHistoryPeerLeavesStatusAndTimeVisible(t *testing.T) {
 	// The retained tooltip exposes its label in a text child of the tooltip.
 	nodes := window.Access().Nodes
 	for _, node := range nodes {
-		if node.Parent >= 0 && nodes[node.Parent].Role == ui.RoleTooltip && node.Label == "来自 "+peer {
+		if node.Parent >= 0 && nodes[node.Parent].Role == ui.RoleTooltip && node.Label == peer {
 			return
 		}
 	}

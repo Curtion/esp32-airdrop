@@ -21,7 +21,7 @@ func TestDiagnosticHardwareIdentityAndReconnect(t *testing.T) {
 	waitText(t, controller, main, "已同步")
 	controller.SetDiagnosticsOpen(true)
 	window := newWindowTester(desktop.NewDiagnostics(controller, nil, nil), 760, 540)
-	waitText(t, controller, window, "工作台桥接器", "COM7", "固件版本", "00:00:00:00:00:00", "刷新快照")
+	waitText(t, controller, window, "工作台桥接器", "COM7", "00:00:00:00:00:00", "刷新")
 	if err := main.Click("断开"); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestDiagnosticSnapshotShowsLiveHealth(t *testing.T) {
 		binary.LittleEndian.PutUint16(p[16:], uint16(sample.temp))
 		p[32] = sample.dropped
 		b.SetStats(p)
-		if err := w.Click("刷新快照"); err != nil {
+		if err := w.Click("刷新"); err != nil {
 			t.Fatal(err)
 		}
 		waitText(t, c, w, sample.display, sample.count)
@@ -188,7 +188,7 @@ func TestDiagnosticLogCanPauseAndResumeFollowing(t *testing.T) {
 	var stats [40]byte
 	binary.LittleEndian.PutUint16(stats[16:], 347)
 	b.SetStats(stats)
-	if err := w.Click("刷新快照"); err != nil {
+	if err := w.Click("刷新"); err != nil {
 		t.Fatal(err)
 	}
 	waitText(t, c, w, "34.7 °C")

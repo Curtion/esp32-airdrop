@@ -46,10 +46,6 @@ func (s *Screen) receiveAuthorizationBar(c *ui.Context) {
 		ui.OnCleanup(func() { cancel() })
 		title := receiveTitle(request.Name, request.FileCount)
 		sender := "接收授权 ← " + request.Peer.DisplayName()
-		size := "大小未知"
-		if request.Total > 0 {
-			size = formatBytes(request.Total)
-		}
 		ui.Column().Key(generation).Style(style.Width(style.Fill), style.Padding(7, 12), style.Gap(4),
 			style.Background(style.Palette.Surface), style.BorderWidth(0, 0, 1, 0), style.BorderColor(style.Palette.Border)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
@@ -60,7 +56,9 @@ func (s *Screen) receiveAuthorizationBar(c *ui.Context) {
 			})
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 				ui.Text(title).TruncateMiddle().Tooltip(title).Style(style.MinWidth(0), style.Shrink(1), style.MaxLines(1), style.FontSize(12))
-				ui.Text(size).Style(style.Shrink(0), style.FontSize(11), style.Font("Consolas"), style.TextColor(style.Palette.TextMuted))
+				if request.Total > 0 {
+					ui.Text(formatBytes(request.Total)).Style(style.Shrink(0), style.FontSize(11), style.Font("Consolas"), style.TextColor(style.Palette.TextMuted))
+				}
 			})
 		})
 	})

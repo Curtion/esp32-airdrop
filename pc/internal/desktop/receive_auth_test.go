@@ -76,7 +76,7 @@ func TestMainWindowDecidesReceiveAndLocksNearbyDevices(t *testing.T) {
 	if !view.HasText("57s") {
 		t.Fatal("授权倒计时未更新", view.Texts())
 	}
-	for _, label := range []string{"向 Mac 发文件", "刷新列表", "更多刷新选项"} {
+	for _, label := range []string{"向 Mac 发文件", "刷新", "更多刷新选项"} {
 		if control, ok := view.AccessNamed(label); !ok || !control.Disabled {
 			t.Fatalf("授权期间应锁定 %s", label)
 		}
@@ -89,7 +89,7 @@ func TestMainWindowDecidesReceiveAndLocksNearbyDevices(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitText(t, c, view, "就绪")
-	if button, _ := view.AccessNamed("刷新列表"); button.Disabled {
+	if button, _ := view.AccessNamed("刷新"); button.Disabled {
 		t.Fatal("拒绝后刷新仍禁用")
 	}
 
@@ -103,7 +103,7 @@ func TestMainWindowDecidesReceiveAndLocksNearbyDevices(t *testing.T) {
 	if view.HasText("拒绝") {
 		t.Fatal("接受后仍显示授权条")
 	}
-	if button, _ := view.AccessNamed("刷新列表"); !button.Disabled {
+	if button, _ := view.AccessNamed("刷新"); !button.Disabled {
 		t.Fatal("预约尚未开始传输时刷新已解锁")
 	}
 	begin := make([]byte, 24)
@@ -111,7 +111,7 @@ func TestMainWindowDecidesReceiveAndLocksNearbyDevices(t *testing.T) {
 	if err := b.Emit(wire.Frame{Type: wire.RecvBegin, ID: id + 1, Payload: begin}); err != nil {
 		t.Fatal(err)
 	}
-	waitText(t, c, view, "正在接收", "接收 ← 书房 Mac", "会议记录.pdf 等 2 个文件", "8.0 KiB")
+	waitText(t, c, view, "接收中", "接收 ← 书房 Mac", "会议记录.pdf 等 2 个文件", "8.0 KiB")
 }
 
 func TestMainReceiveAuthorizationKeepsSizeVisibleBesideLongFilename(t *testing.T) {

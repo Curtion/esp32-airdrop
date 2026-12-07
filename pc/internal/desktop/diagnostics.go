@@ -76,7 +76,7 @@ func (d *Diagnostics) View() {
 			state := d.state.Get()
 			return state.connected && !state.hasStats && state.statsMessage == ""
 		}, func() {
-			ui.Text("正在读取快照…").Style(s.Padding(12, 16), s.TextColor(s.Palette.TextMuted))
+			ui.Text("读取中…").Style(s.Padding(12, 16), s.TextColor(s.Palette.TextMuted))
 		})
 		ui.Show(func() bool { return d.state.Get().statsMessage != "" }, func() {
 			ui.Text(func() string { return d.state.Get().statsMessage }).Style(s.Padding(4, 16)).Role(ui.RoleStatus)
@@ -92,16 +92,16 @@ func (d *Diagnostics) header() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 			ui.Show(connected, func() {
 				ui.Text(func() string { return d.state.Get().info.Name }).Style(s.MaxLines(1), s.FontSize(16), s.FontWeight(600))
-				ui.Row().Style(s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 					ui.Text(func() string { return d.state.Get().port }).Style(s.Font("Consolas"))
-					ui.Text("固件版本").Style(s.TextColor(s.Palette.TextMuted))
+					ui.Text("·").Style(s.TextColor(s.Palette.TextMuted))
 					ui.Text(func() string {
 						if v := d.state.Get().info.Firmware; v != "" {
 							return v
 						}
 						return "未知"
 					}).Style(s.MinWidth(0), s.Shrink(1), s.MaxLines(1), s.Font("Consolas"))
-					ui.Text("AWDL MAC").Style(s.TextColor(s.Palette.TextMuted))
+					ui.Text("·").Style(s.TextColor(s.Palette.TextMuted))
 					ui.Text(func() string {
 						mac := d.state.Get().info.MAC
 						return net.HardwareAddr(mac[:]).String()
@@ -109,10 +109,10 @@ func (d *Diagnostics) header() {
 				})
 			}, func() {
 				ui.Text("桥接器已断开").Style(s.FontSize(16), s.FontWeight(600))
-				ui.Text("建立会话后将自动刷新快照").Style(s.TextColor(s.Palette.TextMuted))
+				ui.Text("连接后自动刷新").Style(s.TextColor(s.Palette.TextMuted))
 			})
 		})
-		ui.Button("刷新快照").Disabled(func() bool { return !connected() }).OnClick(d.controller.RefreshStats)
+		ui.Button("刷新").Disabled(func() bool { return !connected() }).OnClick(d.controller.RefreshStats)
 	})
 }
 

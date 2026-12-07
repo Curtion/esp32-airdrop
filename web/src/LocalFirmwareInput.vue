@@ -73,18 +73,17 @@ function choose(event: Event) {
 <template>
   <div class="local-files">
     <label class="drop-zone" @dragover.prevent @drop.prevent="selectFiles($event.dataTransfer?.files ?? null)">
-      <span>拖入或选择固件文件</span>
-      <span class="caption">Release 固件包（.zip）或单个镜像（.bin）</span>
+      <span>选择或拖入 .zip / .bin</span>
       <input type="file" accept=".zip,.bin" :disabled="busy" @change="choose">
     </label>
     <div v-if="binary" class="binary-offset">
       <p>{{ binary.name }}</p>
-      <label>写入偏移（十六进制）
+      <label>写入偏移
         <input name="offset" :value="offset" :disabled="busy" :aria-invalid="!!error"
           spellcheck="false" autocomplete="off" @input="updateOffset(($event.target as HTMLInputElement).value)">
       </label>
     </div>
-    <p v-if="loading" role="status">正在读取并校验固件…</p>
+    <p v-if="loading" role="status">读取中…</p>
     <p v-if="error" class="failure" role="alert">{{ error }}</p>
     <ul v-if="selection?.manifest" class="part-list">
       <li v-for="part in selection.manifest.parts" :key="part.file"><span>{{ part.file }}</span><code>{{ part.offset }}</code></li>

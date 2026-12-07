@@ -93,7 +93,7 @@ func (r *runtime) beginReceive(f wire.Frame) {
 	if total == 0 {
 		total = expectedSize
 	}
-	r.s.Active = &Transfer{Generation: ask.Generation, ID: f.ID, Direction: Receiving, Peer: ask.Peer, Name: ask.Name, FileCount: count, Total: total, Stage: "正在接收"}
+	r.s.Active = &Transfer{Generation: ask.Generation, ID: f.ID, Direction: Receiving, Peer: ask.Peer, Name: ask.Name, FileCount: count, Total: total, Stage: "接收中"}
 	r.rateTime, r.rateBytes = time.Now(), 0
 	ctx, cancel := context.WithCancel(r.ctx)
 	job := &receiveJob{resolvePeer: ask.resolvePeer, ctx: ctx, cancel: cancel, id: f.ID, dir: r.s.SaveDir, length: length, expectedSize: expectedSize, frames: make(chan wire.Frame), events: r.rxEvents, log: r.appendLog}
@@ -128,7 +128,7 @@ func (r *runtime) queueReceive(f wire.Frame) {
 		}
 		a.Bytes = size
 	case wire.RecvEnd:
-		r.s.Active.Stage = "正在保存文件"
+		r.s.Active.Stage = "保存中"
 	}
 	queued := r.rx.queued
 	if f.Type == wire.RecvData && len(queued) > 0 && queued[len(queued)-1].Type == wire.RecvData && len(queued[len(queued)-1].Payload) < receiveBatchBytes {

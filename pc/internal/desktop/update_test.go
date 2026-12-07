@@ -163,7 +163,7 @@ func TestBackgroundScheduledCheckFindsUpdateSilentlyAndHandlesDismissal(t *testi
 		if shell.visible || shell.focused {
 			t.Fatal("后台发现新版本不得主动弹出隐藏在托盘的主窗口")
 		}
-		if !tt.HasText("发现新版本 v0.2.0") || !tt.HasText("更新并重启") {
+		if !tt.HasText("新版本 v0.2.0") || !tt.HasText("更新并重启") {
 			t.Fatalf("主窗口未显示顶部新版本横幅：%v", tt.Texts())
 		}
 		if err := tt.Click("更新说明"); err != nil {
@@ -178,7 +178,7 @@ func TestBackgroundScheduledCheckFindsUpdateSilentlyAndHandlesDismissal(t *testi
 			t.Fatal(err)
 		}
 		tt.syncFrame()
-		if tt.HasText("发现新版本 v0.2.0") {
+		if tt.HasText("新版本 v0.2.0") {
 			t.Fatal("收起后顶部更新横幅应隐藏")
 		}
 
@@ -190,7 +190,7 @@ func TestBackgroundScheduledCheckFindsUpdateSilentlyAndHandlesDismissal(t *testi
 		if svc.CheckCount() != 2 {
 			t.Fatalf("24 小时定时检查未触发：%d", svc.CheckCount())
 		}
-		if tt.HasText("检查更新失败") || tt.HasText("发现新版本 v0.2.0") {
+		if tt.HasText("检查更新失败") || tt.HasText("新版本 v0.2.0") {
 			t.Fatalf("后台检查失败不应弹出报错横幅或重新展开已收起横幅：%v", tt.Texts())
 		}
 		if snap := u.Snapshot(); snap.Phase != desktop.UpdateAvailable || snap.AvailableVersion != "0.2.0" {
@@ -202,7 +202,7 @@ func TestBackgroundScheduledCheckFindsUpdateSilentlyAndHandlesDismissal(t *testi
 		synctest.Wait()
 		resident.Sync()
 		tt.syncFrame()
-		if svc.CheckCount() != 3 || tt.HasText("发现新版本 v0.2.0") {
+		if svc.CheckCount() != 3 || tt.HasText("新版本 v0.2.0") {
 			t.Fatalf("同版本再次检查不应打扰已收起横幅：count=%d texts=%v", svc.CheckCount(), tt.Texts())
 		}
 
@@ -212,7 +212,7 @@ func TestBackgroundScheduledCheckFindsUpdateSilentlyAndHandlesDismissal(t *testi
 		synctest.Wait()
 		resident.Sync()
 		tt.syncFrame()
-		if !tt.HasText("发现新版本 v0.2.1") {
+		if !tt.HasText("新版本 v0.2.1") {
 			t.Fatalf("发现更高版本后横幅应重新出现：%v", tt.Texts())
 		}
 	})
@@ -249,22 +249,22 @@ func TestManualCheckInSettingsAndRenamedExecutableWarning(t *testing.T) {
 		if err := tt.Click("设置"); err != nil {
 			t.Fatal(err)
 		}
-		waitUpdateText(t, c, u, nil, tt, "软件更新", "v0.1.0", "检查更新")
+		waitUpdateText(t, c, u, nil, tt, "更新", "v0.1.0", "检查")
 
-		if err := tt.Click("检查更新"); err != nil {
+		if err := tt.Click("检查"); err != nil {
 			t.Fatal(err)
 		}
 		waitUpdateText(t, c, u, nil, tt, "检查更新失败：network timeout")
 
-		if err := tt.Click("检查更新"); err != nil {
+		if err := tt.Click("检查"); err != nil {
 			t.Fatal(err)
 		}
 		waitUpdateText(t, c, u, nil, tt, "已是最新版本")
 
-		if err := tt.Click("检查更新"); err != nil {
+		if err := tt.Click("检查"); err != nil {
 			t.Fatal(err)
 		}
-		waitUpdateText(t, c, u, nil, tt, "发现新版本 v0.2.0", "更新说明", "更新并重启")
+		waitUpdateText(t, c, u, nil, tt, "新版本 v0.2.0", "更新说明", "更新并重启")
 	})
 
 	t.Run("renamed executable warns and skips background check", func(t *testing.T) {
@@ -296,7 +296,7 @@ func TestManualCheckInSettingsAndRenamedExecutableWarning(t *testing.T) {
 			if !tt.HasText("当前文件名为 esp32-airdrop (1).exe，请改回 esp32-airdrop.exe 后再更新") {
 				t.Fatalf("设置弹窗未提示便携版文件名不符：%v", tt.Texts())
 			}
-			if btn, ok := tt.AccessNamed("检查更新"); !ok || !btn.Disabled {
+			if btn, ok := tt.AccessNamed("检查"); !ok || !btn.Disabled {
 				t.Fatalf("不可更新时检查更新按钮应禁用：%+v", btn)
 			}
 		})
@@ -338,7 +338,7 @@ func TestUpdateButtonDisabledWhileBusyAndGracefullyRelaunchesWhenIdle(t *testing
 	waitText(t, c, tt, "已同步")
 
 	u.Check(false)
-	waitUpdateText(t, c, u, resident, tt, "发现新版本 v0.2.0", "更新并重启")
+	waitUpdateText(t, c, u, resident, tt, "新版本 v0.2.0", "更新并重启")
 
 	// Pending receive authorization disables "更新并重启".
 	emitAsk(t, bridge, 0x80000001, wire.ReceiveAsk{MAC: [6]byte{1, 2, 3, 4, 5, 6}, Sender: "Mac", Name: "doc.pdf", FileCount: 1, Total: 1024})
@@ -353,7 +353,7 @@ func TestUpdateButtonDisabledWhileBusyAndGracefullyRelaunchesWhenIdle(t *testing
 
 	// Active receive transfer also disables "更新并重启".
 	beginReceive(t, bridge, c, 0x80000002, make([]byte, 24))
-	waitUpdateText(t, c, u, resident, tt, "正在接收")
+	waitUpdateText(t, c, u, resident, tt, "接收中")
 	if btn, ok := tt.AccessNamed("更新并重启"); !ok || !btn.Disabled {
 		t.Fatalf("活动传输期间必须禁用更新并重启按钮：%+v", btn)
 	}
@@ -442,15 +442,15 @@ func TestTransferStartingMidDownloadDefersRelaunchUntilIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-started
-	waitUpdateText(t, c, u, resident, tt, "正在更新至 v0.2.0", "50%")
+	waitUpdateText(t, c, u, resident, tt, "更新至 v0.2.0", "50%")
 
 	// A transfer starts while the update archive is downloading.
 	beginReceive(t, bridge, c, 0x80000003, make([]byte, 24))
-	waitUpdateText(t, c, u, resident, tt, "正在接收")
+	waitUpdateText(t, c, u, resident, tt, "接收中")
 
 	// Install finishes during the active transfer: must NOT interrupt or relaunch.
 	finishInstall <- nil
-	waitUpdateText(t, c, u, resident, tt, "v0.2.0 已就绪，待传输结束后重启", "立即重启")
+	waitUpdateText(t, c, u, resident, tt, "v0.2.0 待传输后重启", "立即重启")
 	if shell.relaunch || shell.quit {
 		t.Fatal("下载期间开始的新传输不得被自动重启中断")
 	}
@@ -462,7 +462,7 @@ func TestTransferStartingMidDownloadDefersRelaunchUntilIdle(t *testing.T) {
 	if err := bridge.Emit(wire.Frame{Type: wire.TransferAbort, ID: 0x80000003, Payload: []byte{wire.StatusTimeout}}); err != nil {
 		t.Fatal(err)
 	}
-	waitUpdateText(t, c, u, resident, tt, "v0.2.0 已安装，重启后生效")
+	waitUpdateText(t, c, u, resident, tt, "v0.2.0 已就绪")
 	if btn, ok := tt.AccessNamed("立即重启"); !ok || btn.Disabled {
 		t.Fatalf("传输结束后立即重启按钮应恢复可用：%+v", btn)
 	}

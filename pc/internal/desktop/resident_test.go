@@ -93,7 +93,7 @@ func TestLoginLaunchKeepsSessionHiddenAndTrayQuitWaitsForConfirmedAbort(t *testi
 	resident.ToggleConnection()
 	waitText(t, c, tt, "已同步")
 	beginReceive(t, b, c, 0x80000001, make([]byte, 24))
-	waitText(t, c, tt, "正在接收")
+	waitText(t, c, tt, "接收中")
 	resident.RequestQuit()
 	tt.syncFrame()
 	if !shell.visible || shell.quit || !tt.HasText("中止并退出") {
@@ -253,7 +253,7 @@ func TestQuitConfirmationDoesNotAbortAReplacementReceiveWithTheSameWireID(t *tes
 	}
 	resident.RequestQuit()
 	tt.syncFrame()
-	if tt.HasText("外观主题") {
+	if tt.HasText("外观") {
 		t.Fatal("退出确认不能被设置遮挡")
 	}
 	emit(wire.TransferAbort, []byte{wire.StatusTimeout})
@@ -282,7 +282,7 @@ func TestQuitConfirmationDoesNotAbortAReplacementReceiveWithTheSameWireID(t *tes
 	if err := tt.Click("继续传输"); err != nil {
 		t.Fatal(err)
 	}
-	waitText(t, c, tt, "未知文件 等 2 个文件", "正在接收")
+	waitText(t, c, tt, "未知文件 等 2 个文件", "接收中")
 }
 
 func TestTrayQuitAbortsSendingBeforeGoodbye(t *testing.T) {
