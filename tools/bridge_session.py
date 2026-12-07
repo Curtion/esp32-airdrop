@@ -1,4 +1,4 @@
-"""USB v1 request routing and session lifecycle on an already opened serial port."""
+"""USB v2 request routing and session lifecycle on an already opened serial port."""
 
 import logging
 import struct
@@ -13,8 +13,8 @@ import serial
 from serial.tools import list_ports
 
 from .bridge_protocol import (
-    ARCHIVE_LIMIT, MAX_PAYLOAD, Capabilities, Frame, FrameDecoder, LogLevel, SendState, Stats, Status, Type,
-    command_ack, decode_peers, encode,
+    ARCHIVE_LIMIT, MAX_PAYLOAD, PROTOCOL_VERSION, Capabilities, Frame, FrameDecoder, LogLevel, ProtocolVersionError,
+    SendState, Stats, Status, Type, command_ack, decode_peers, encode,
 )
 
 
@@ -63,6 +63,7 @@ class BridgeConnection:
         self._pending = {}
         self._events = deque()
         self._receive_id = None
+        self._receive_phase = None
         self._send_id = None
         self._send_aborting = False
         self._receive_bytes = 0
@@ -108,6 +109,10 @@ class BridgeConnection:
                         if frame.id == 0 and frame.type == Type.PEER_LIST:
                             self._peer_payload = frame.payload
                         elif frame.id == 0 and frame.type == Type.READY:
+                            if len(frame.payload) != 2:
+                                raise ValueError("invalid READY length")
+                            if frame.payload[0] != PROTOCOL_VERSION:
+                                raise ProtocolVersionError(frame.payload[0])
                             self._peer_payload = bytes([0])
                             if self._receive_id is not None:
                                 self._discard_receive(self._receive_id)
@@ -117,16 +122,22 @@ class BridgeConnection:
                             self._opening_id = None
                             self._cancel_active_send(Status.ABORTED)
                             self._cancel_active_receive(Status.ABORTED)
-                            self._owns_session = True
-                        elif frame.type == Type.RECV_BEGIN:
-                            if not self._owns_session or frame.id < 0x80000001:
+                            self._owns_session = Capabilities.decode(frame.payload).active
+                        elif frame.type == Type.RECV_ASK:
+                            if not self._owns_session or frame.id < 0x80000001 or self._receive_id == frame.id:
                                 continue
                             self._cancel_active_receive(Status.ABORTED)
                             self._receive_id = frame.id
+                            self._receive_phase = "waiting"
+                        elif frame.type == Type.RECV_BEGIN:
+                            if frame.id != self._receive_id or self._receive_phase != "approved":
+                                continue
+                            self._receive_phase = "streaming"
                         elif frame.type == Type.TRANSFER_ABORT and frame.id == self._receive_id:
                             self._cancel_receive(frame)
                             continue
-                        elif frame.type == Type.RECV_END and frame.id != self._receive_id:
+                        elif frame.type == Type.RECV_END and (frame.id != self._receive_id or
+                                                              self._receive_phase != "streaming"):
                             continue
                         if (0 < frame.id < 0x80000000 and frame.type in
                                 (Type.SEND_STATE, Type.SEND_CREDIT, Type.TRANSFER_ABORT)):
@@ -174,7 +185,7 @@ class BridgeConnection:
 
     def _queue_receive_data(self, frame):
         with self._changed:
-            if self._closed or self._receive_id != frame.id:
+            if self._closed or self._receive_id != frame.id or self._receive_phase != "streaming":
                 return
             size = len(frame.payload)
             self._receive_total += size
@@ -285,6 +296,7 @@ class BridgeConnection:
     def _discard_receive(self, transfer_id):
         """Called under the session condition to release all pending data for this transfer."""
         self._receive_id = None
+        self._receive_phase = None
         self._events = deque(event for event in self._events if event.id != transfer_id)
         self._receive_bytes = self._receive_total = 0
         if self._receive_spill is not None:
@@ -394,13 +406,15 @@ class BridgeConnection:
     def check_receive_active(self, transfer_id):
         with self._changed:
             self._check_link()
-            if not self._owns_session or self._receive_id != transfer_id:
+            if not self._owns_session or self._receive_id != transfer_id or self._receive_phase != "streaming":
                 raise ConnectionAbortedError("receive transfer is no longer active")
 
     def _expect(self, kind, payload, expected, timeout):
         reply = self.request(kind, payload, timeout=timeout)
         if reply.type == Type.CMD_ACK:
             status, detail = command_ack(reply.payload)
+            if kind == Type.HELLO and status == Status.UNSUPPORTED_VERSION:
+                raise ProtocolVersionError()
             if status:
                 raise CommandError(status, detail)
         if reply.type != expected:
@@ -408,12 +422,12 @@ class BridgeConnection:
         return reply.payload
 
     def probe(self, *, timeout=.8) -> Capabilities:
-        payload = self._expect(Type.HELLO, bytes([1, 0, 0, 0]), Type.HELLO_ACK, timeout)
+        payload = self._expect(Type.HELLO, bytes([PROTOCOL_VERSION, 0, 0, 0]), Type.HELLO_ACK, timeout)
         return Capabilities.decode(payload)
 
     def open_session(self, log_level=LogLevel.WARN, *, keepalive=True) -> Capabilities:
         self.stop_keepalive()
-        payload = self._expect(Type.HELLO, bytes([1, 1, log_level, 0]), Type.HELLO_ACK, 3)
+        payload = self._expect(Type.HELLO, bytes([PROTOCOL_VERSION, 1, log_level, 0]), Type.HELLO_ACK, 3)
         caps = Capabilities.decode(payload)
         if not caps.active:
             raise ValueError("HELLO(OPEN) returned an inactive session")
@@ -479,6 +493,13 @@ class BridgeConnection:
                 self._check_link()
                 if kind == Type.RECV_ACK:
                     self.check_receive_active(transfer_id)
+                if kind == Type.RECV_ASK_REPLY:
+                    if self._receive_id != transfer_id or self._receive_phase != "waiting":
+                        raise ConnectionAbortedError("receive authorization is no longer pending")
+                    if payload == b"\x01":
+                        self._receive_phase = "approved"
+                    else:
+                        self._discard_receive(transfer_id)
                 if kind in (Type.SEND_DATA, Type.SEND_END) and (transfer_id != self._send_id or self._send_aborting):
                     raise ConnectionAbortedError("send transfer is no longer active")
                 if kind == Type.TRANSFER_ABORT and transfer_id == self._send_id:
@@ -493,8 +514,16 @@ class BridgeConnection:
                 raise
             if complete_receive:
                 with self._changed:
-                    self._discard_receive(transfer_id)
+                    if self._receive_id == transfer_id:
+                        self._discard_receive(transfer_id)
                     self._changed.notify_all()
+
+    def reply_receive_ask(self, transfer_id, *, accept: bool):
+        if not 0x80000001 <= transfer_id <= 0xffffffff:
+            raise ValueError("invalid receive transfer ID")
+        if not isinstance(accept, bool):
+            raise ValueError("receive decision must be a boolean")
+        self._write_transfer(Type.RECV_ASK_REPLY, transfer_id, bytes([accept]))
 
     def ack_receive(self, transfer_id, *, status, files, crc):
         if transfer_id < 0x80000001:
@@ -545,6 +574,13 @@ class BridgeConnection:
         self._write_transfer(Type.TRANSFER_ABORT, transfer_id, bytes([reason]))
 
     def goodbye(self):
+        with self._changed:
+            pending = self._receive_id if self._receive_phase == "waiting" else None
+        if pending is not None:
+            try:
+                self.reply_receive_ask(pending, accept=False)
+            except ConnectionAbortedError:
+                pass  # The bridge withdrew the request before the decision.
         with self._changed:
             self._owns_session = False
             self._cancel_active_receive(Status.ABORTED)
@@ -623,11 +659,16 @@ def probe_bridges(*, serial_numbers=(TRUSTED_SERIAL,)) -> dict[str, Capabilities
     try:
         completed, _ = wait(pending, timeout=3.0)
         results = {}
+        incompatible = None
         for future in completed:
             try:
                 results[pending[future]] = future.result()
+            except ProtocolVersionError as exc:
+                incompatible = exc
             except (OSError, ValueError, CommandError):
                 continue
+        if not results and incompatible is not None:
+            raise incompatible
         return results
     finally:
         executor.shutdown(wait=False, cancel_futures=True)

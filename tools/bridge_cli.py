@@ -1,4 +1,4 @@
-"""Interactive v1 bridge client. Run python -m tools.bridge_cli [probe | shell]."""
+"""Interactive v2 bridge client. Run python -m tools.bridge_cli [probe | shell]."""
 
 import argparse
 import sys
@@ -11,7 +11,7 @@ from .bridge_send import Sender
 from .bridge_session import CommandError, TRUSTED_SERIAL, connect, probe_bridges
 
 COMMANDS = ("Commands: info, ping, log OFF|ERROR|WARN|INFO|DEBUG, stats, peers, refresh [names], "
-            "send MAC FILE, cancel, quit")
+            "accept ID, reject ID, send MAC FILE, cancel, quit")
 
 
 def describe(caps):
@@ -97,7 +97,12 @@ def read_commands(bridge, sender):
         words = line.lower().split()
         if words in (["quit"], ["exit"]):
             return
-        if words == ["cancel"]:
+        if len(words) == 2 and words[0] in ("accept", "reject"):
+            try:
+                bridge.reply_receive_ask(int(words[1], 0), accept=words[0] == "accept")
+            except (ValueError, ConnectionAbortedError) as exc:
+                print(exc, file=sys.stderr)
+        elif words == ["cancel"]:
             sender.cancel()
         elif words == ["info"]:
             print(describe(bridge.probe()))
@@ -120,14 +125,14 @@ def read_commands(bridge, sender):
             print(COMMANDS)
 
 
-def shell(port, serial_numbers, output):
+def shell(port, serial_numbers, output, *, auto_accept=False):
     with connect(port, serial_numbers=serial_numbers) as bridge:
         print(describe(bridge.open_session()))
         print(f"Receiving files into {output.absolute()}")
         def report(message):
             print(message, flush=True)
 
-        with Receiver(bridge, output, report) as receiver, Sender(bridge, report) as sender:
+        with Receiver(bridge, output, report, auto_accept=auto_accept) as receiver, Sender(bridge, report) as sender:
             stop = threading.Event()
             events = threading.Thread(target=display_events, args=(bridge, stop, receiver, sender), name="bridge-events")
             events.start()
@@ -149,11 +154,12 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, default=Path("received"),
                         help="directory for received files (default: ./received)")
     parser.add_argument("--serial", action="append", help="trusted USB serial number (repeatable)")
+    parser.add_argument("--auto-accept", action="store_true", help="automatically accept incoming receive requests")
     args = parser.parse_args(argv)
     serial_numbers = args.serial or [TRUSTED_SERIAL]
     try:
         if args.action == "shell":
-            shell(args.port, serial_numbers, args.output)
+            shell(args.port, serial_numbers, args.output, auto_accept=args.auto_accept)
         else:
             if args.port:
                 with connect(args.port, serial_numbers=serial_numbers) as bridge:

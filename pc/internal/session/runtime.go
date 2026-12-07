@@ -34,15 +34,16 @@ type runtime struct {
 	idle           *time.Timer
 	silence        <-chan time.Time
 
-	rx              *receiveJob
-	tx              *sendJob
-	txUpdates       <-chan sendUpdate
-	txAckDeadline   <-chan time.Time
-	rxEvents        chan receiveReply
-	rxWorkers       sync.WaitGroup
-	rateTime  time.Time
-	rateBytes uint64
-	peers     peerRefreshRuntime
+	askDeadline   <-chan time.Time
+	rx            *receiveJob
+	tx            *sendJob
+	txUpdates     <-chan sendUpdate
+	txAckDeadline <-chan time.Time
+	rxEvents      chan receiveReply
+	rxWorkers     sync.WaitGroup
+	rateTime      time.Time
+	rateBytes     uint64
+	peers         peerRefreshRuntime
 }
 
 type openResult struct {
@@ -83,6 +84,8 @@ func (c *Controller) Run(ctx context.Context) {
 			return
 		case <-rate.C:
 			r.transferRate()
+		case <-r.askDeadline:
+			r.decideReceive(r.s.PendingReceive, false)
 		case <-r.txAckDeadline:
 			r.stopSend(wire.StatusTimeout, TransferFailed, "桥接器确认发送超时，请重试", true)
 		case update := <-r.rxEvents:
@@ -138,7 +141,8 @@ func (r *runtime) publish(s Snapshot) {
 		s.Active.Generation = r.generation
 	}
 	s.QuitRejections = r.quitRejections
-	s.Theme, s.ReceiveNotifications = r.preferences.Theme, r.preferences.ReceiveNotifications
+	s.Theme, s.ReceiveMode = r.preferences.Theme, r.preferences.ReceiveMode
+	s.ShowReceiveOverlay, s.AutoOpenFolder = r.preferences.ShowReceiveOverlay, r.preferences.AutoOpenFolder
 	r.Controller.publish(s)
 }
 
@@ -150,6 +154,10 @@ func (r *runtime) stopWork() {
 }
 
 func (r *runtime) release(graceful bool) {
+	if graceful && r.s.PendingReceive != nil {
+		r.replyReceive(r.s.PendingReceive.ID, false)
+	}
+	r.clearAuthorization()
 	if r.tx != nil {
 		if graceful {
 			r.stopSend(wire.StatusAborted, TransferCancelled, "已断开会话，发送已取消", true)
@@ -184,7 +192,7 @@ func (r *runtime) release(graceful bool) {
 	r.diag.levelDeadline, r.diag.levelID = nil, 0
 	r.diag.mayBeVerbose = false
 	r.diag.statsDeadline, r.diag.statsID = nil, 0
-	r.s = Snapshot{Bridges: r.s.Bridges, SaveDir: r.preferences.SaveDir, LastOutcome: r.s.LastOutcome, Message: r.sendOutcomeMessage()}
+	r.s = Snapshot{ReceiveGeneration: r.s.ReceiveGeneration, Bridges: r.s.Bridges, SaveDir: r.preferences.SaveDir, LastOutcome: r.s.LastOutcome, Message: r.sendOutcomeMessage()}
 }
 
 func (r *runtime) lost() {
@@ -213,7 +221,13 @@ func (r *runtime) act(cmd command) {
 		r.beginSend(*cmd.send)
 		return
 	}
-	if cmd.saveDir != "" || cmd.theme != "" || cmd.notify != nil {
+	if cmd.askID != 0 {
+		if request := r.s.PendingReceive; request != nil && request.ID == cmd.askID && request.Generation == cmd.generation {
+			r.decideReceive(request, cmd.accept && time.Now().Before(request.Deadline))
+		}
+		return
+	}
+	if cmd.saveDir != "" || cmd.theme != "" || cmd.receiveMode != "" || cmd.overlay != nil || cmd.autoOpen != nil {
 		if cmd.saveDir != "" && !filepath.IsAbs(cmd.saveDir) {
 			r.s.PreferenceError = "请选择完整的保存目录路径"
 			r.publish(r.s)
@@ -226,8 +240,14 @@ func (r *runtime) act(cmd command) {
 		if cmd.theme != "" {
 			prefs.Theme = cmd.theme
 		}
-		if cmd.notify != nil {
-			prefs.ReceiveNotifications = *cmd.notify
+		if cmd.receiveMode != "" {
+			prefs.ReceiveMode = cmd.receiveMode
+		}
+		if cmd.overlay != nil {
+			prefs.ShowReceiveOverlay = *cmd.overlay
+		}
+		if cmd.autoOpen != nil {
+			prefs.AutoOpenFolder = *cmd.autoOpen
 		}
 		if err := prefs.Save(r.dir); err != nil {
 			r.s.PreferenceError = "无法保存偏好设置，请检查配置目录权限"
@@ -240,6 +260,12 @@ func (r *runtime) act(cmd command) {
 		return
 	}
 	if cmd.cancelID != 0 {
+		if request := r.s.ReservedReceive; request != nil && request.ID == cmd.cancelID && request.Generation == cmd.generation {
+			r.abortID(request.ID, wire.StatusAborted)
+			r.clearAuthorization()
+			r.publish(r.s)
+			return
+		}
 		if r.s.Active != nil && r.s.Active.ID == cmd.cancelID && r.s.Active.Generation == cmd.generation {
 			r.stopSend(wire.StatusAborted, TransferCancelled, "已取消发送", true)
 			r.stopReceive(wire.StatusAborted, TransferCancelled, "已取消接收", true)
@@ -268,7 +294,7 @@ func (r *runtime) act(cmd command) {
 			r.scanPorts()
 		}
 	case Choosing:
-		if r.s.Active != nil || r.s.Port == cmd.port || !slices.ContainsFunc(r.s.Bridges, func(b Bridge) bool { return b.Port == cmd.port }) {
+		if r.s.TransferBusy() || r.s.Port == cmd.port || !slices.ContainsFunc(r.s.Bridges, func(b Bridge) bool { return b.Port == cmd.port }) {
 			return
 		}
 		r.stopWork()
@@ -420,6 +446,13 @@ func (r *runtime) failure(p serial.Port, err error) {
 
 func (r *runtime) receive(e wire.Event) {
 	if e.Err != nil {
+		if r.s.PendingReceive != nil {
+			r.replyReceive(r.s.PendingReceive.ID, false)
+		}
+		if r.s.ReservedReceive != nil {
+			r.abortID(r.s.ReservedReceive.ID, wire.StatusCRCError)
+		}
+		r.clearAuthorization()
 		r.stopSend(wire.StatusCRCError, TransferFailed, "USB 帧校验失败，请重新发送", true)
 		r.stopReceive(wire.StatusCRCError, TransferFailed, "USB 帧校验失败，请重试", true)
 		r.publish(r.s)
@@ -427,6 +460,8 @@ func (r *runtime) receive(e wire.Event) {
 	}
 	f := e.Frame
 	switch f.Type {
+	case wire.RecvAsk:
+		r.askReceive(f)
 	case wire.RecvBegin:
 		r.beginReceive(f)
 	case wire.RecvData, wire.RecvEnd:
@@ -434,6 +469,10 @@ func (r *runtime) receive(e wire.Event) {
 	case wire.SendState, wire.SendCredit:
 		r.sendFrame(f)
 	case wire.TransferAbort:
+		if len(f.Payload) == 1 && r.ownsAuthorization(f.ID) {
+			r.clearAuthorization()
+			r.publish(r.s)
+		}
 		if r.tx != nil && f.ID == r.tx.id && len(f.Payload) == 1 {
 			r.remoteSendFailure(f.Payload[0])
 		}
@@ -451,7 +490,7 @@ func (r *runtime) receive(e wire.Event) {
 		}
 		r.s.Peers = peers
 		r.observePeerList(peers)
-		if a := r.s.Active; a != nil {
+		if a := r.s.Active; a != nil && (r.rx == nil || r.rx.resolvePeer) {
 			for _, p := range peers {
 				if p.MAC == a.Peer.MAC && p.Name != "" {
 					a.Peer = p

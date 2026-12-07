@@ -144,6 +144,8 @@ const std::vector<uint8_t> two_files{
 void ask_extracts_file_count_and_total_uncompressed_bytes() {
     const auto estimate = bridge::bplist::read_ask(two_files);
     assert(estimate.expected_files == 2 && estimate.expected_size == 200123);
+    assert(std::string_view(estimate.primary_name.data()) == "i.txt");
+    assert(estimate.sender_name[0] == 0);
     // Remap IDs 7 and 10 and their references while keeping the object data in place.
     auto unordered = two_files;
     std::swap(unordered[64 + 7], unordered[64 + 10]);
@@ -152,17 +154,69 @@ void ask_extracts_file_count_and_total_uncompressed_bytes() {
     assert(remapped.expected_files == 2 && remapped.expected_size == 200123);
 }
 
-void ask_discards_the_whole_estimate_when_metadata_is_unknown() {
-    auto unknown = [](const std::vector<uint8_t>& bytes) {
+// A Files array containing one dictionary with FileName but no FileSize.
+// The UTF-16 fields can be varied independently, including invalid code units.
+std::vector<uint8_t> ask_with_names(std::u16string_view sender, std::u16string_view primary) {
+    std::vector<uint8_t> bytes{'b','p','l','i','s','t','0','0'};
+    std::vector<uint8_t> offsets;
+    auto put16 = [](std::vector<uint8_t>& out, size_t value) {
+        out.push_back(static_cast<uint8_t>(value >> 8));
+        out.push_back(static_cast<uint8_t>(value));
+    };
+    auto object = [&](std::initializer_list<uint8_t> body) {
+        put16(offsets, bytes.size());
+        bytes.insert(bytes.end(), body);
+    };
+    auto string = [&](std::u16string_view value) {
+        object({0x6f, 0x11});
+        put16(bytes, value.size());
+        for (char16_t unit : value) put16(bytes, unit);
+    };
+    object({0xd2,1,2,3,4});
+    object({0x5f,0x10,18,'S','e','n','d','e','r','C','o','m','p','u','t','e','r','N','a','m','e'});
+    object({0x55,'F','i','l','e','s'});
+    string(sender);
+    object({0xa1,5});
+    object({0xd1,6,7});
+    object({0x58,'F','i','l','e','N','a','m','e'});
+    string(primary);
+    const size_t table = bytes.size();
+    bytes.insert(bytes.end(), offsets.begin(), offsets.end());
+    bytes.insert(bytes.end(), {0,0,0,0,0,0,2,1, 0,0,0,0,0,0,0,8, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0});
+    put16(bytes, table);
+    return bytes;
+}
+
+void ask_names_are_independent_and_truncated_at_code_point_boundaries() {
+    auto meta = bridge::bplist::read_ask(ask_with_names(u"雪🐕", u"照片.png"));
+    assert(std::string_view(meta.sender_name.data()) == "雪🐕");
+    assert(std::string_view(meta.primary_name.data()) == "照片.png");
+    assert(meta.expected_files == 1 && meta.expected_size == 0);
+
+    const auto sender = std::u16string(77, u's') + u"🐕";
+    const auto primary = std::u16string(253, u'p') + u"雪";
+    meta = bridge::bplist::read_ask(ask_with_names(sender, primary));
+    assert(std::string(meta.sender_name.data()) == std::string(77, 's'));
+    assert(std::string(meta.primary_name.data()) == std::string(253, 'p'));
+
+    const std::u16string malformed{u'a', 0xd800};
+    meta = bridge::bplist::read_ask(ask_with_names(sender + malformed, u"雪"));
+    assert(meta.sender_name[0] == 0 && std::string_view(meta.primary_name.data()) == "雪");
+    meta = bridge::bplist::read_ask(ask_with_names(u"Mac", malformed));
+    assert(std::string_view(meta.sender_name.data()) == "Mac" && meta.primary_name[0] == 0);
+}
+
+void ask_keeps_valid_counts_when_file_sizes_are_unknown() {
+    auto unknown = [](const std::vector<uint8_t>& bytes, uint16_t count = 0) {
         const auto estimate = bridge::bplist::read_ask(bytes);
-        assert(estimate.expected_files == 0 && estimate.expected_size == 0);
+        assert(estimate.expected_files == count && estimate.expected_size == 0);
     };
     auto invalid = two_files;
     invalid[53] = 4;  // second file has no FileSize key
-    unknown(invalid);
+    unknown(invalid, 2);
     invalid = two_files;
     invalid[59] = 0x13;  // claims eight integer bytes, only four fit
-    unknown(invalid);
+    unknown(invalid, 2);
     invalid = two_files;
     invalid[73] = 0xff;  // out-of-range offset for the second FileName value
     unknown(invalid);
@@ -183,7 +237,7 @@ void ask_discards_the_whole_estimate_when_metadata_is_unknown() {
         0x10,0x02,0x08,0x0b,0x11,0x15,0x18,0x21,0x2a,0x2d,0x30,0x00,0x00,0x00,0x00,0x00,
         0x00,0x01,0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x09,0x00,0x00,0x00,0x00,0x00,
         0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x32
-    });
+    }, 3);
 }
 
 }  // namespace
@@ -195,5 +249,6 @@ int main() {
     retrying_a_timed_out_read_keeps_partial_chunk_lines_data_and_trailers();
     chunked_body_without_zero_chunk_or_truncated_content_length_fails();
     ask_extracts_file_count_and_total_uncompressed_bytes();
-    ask_discards_the_whole_estimate_when_metadata_is_unknown();
+    ask_names_are_independent_and_truncated_at_code_point_boundaries();
+    ask_keeps_valid_counts_when_file_sizes_are_unknown();
 }

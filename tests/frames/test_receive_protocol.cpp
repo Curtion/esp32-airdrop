@@ -4,6 +4,7 @@
 #undef NDEBUG
 #endif
 #include <cassert>
+#include <algorithm>
 
 using namespace bridge;
 
@@ -13,6 +14,26 @@ int main() {
         0x5e,0xe3,0x91,0xe4,0x4e,0x37,0x02,0x00,
         0,0,0,0,0,0,0,0, 0x01,0x02,0x03,0x04,0,0,0,0};
     assert(receive_begin(peer, 2, 0, 0x04030201) == expected);
+
+    bplist::AskMetadata meta{2, 0x04030201, {'M'}, {'a','.','c'}};
+    std::array<uint8_t, 353> ask{};
+    const std::array<uint8_t, 22> wire{
+        0x5e,0xe3,0x91,0xe4,0x4e,0x37,2,0,1,2,3,4,0,0,0,0,1,'M',3,'a','.','c'};
+    assert(receive_ask(peer, meta, ask) == wire.size());
+    assert(std::ranges::equal(wire, std::span(ask).first(wire.size())));
+    meta.sender_name.fill('s');
+    meta.primary_name.fill('p');
+    meta.sender_name.back() = meta.primary_name.back() = 0;
+    assert(receive_ask({}, meta, ask) == 353);
+    assert(ask[0] == 0 && ask[16] == 80 && ask[97] == 255);
+    meta = {};
+    assert(receive_ask({}, meta, ask) == 18 && ask[16] == 0 && ask[17] == 0);
+    const uint8_t decisions[]{0, 1, 2};
+    const std::span<const uint8_t> replies(decisions);
+    assert(ask_decision(replies.first(1)) == false);
+    assert(ask_decision(replies.subspan(1, 1)) == true);
+    assert(!ask_decision(replies.last(1)).has_value());
+    assert(!ask_decision({}).has_value() && !ask_decision(replies).has_value());
 
     ArchiveDigest archive;
     const uint8_t part1[]{'1','2','3','4'};

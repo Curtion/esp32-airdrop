@@ -3,6 +3,7 @@ idf_component_register(
     SRCS "runner.cpp" "test_protocol.cpp" "test_aes.cpp"
          "${bridge_main}/fast_memcpy.cpp"
          "${bridge_main}/frame.cpp" "${bridge_main}/usb_transport.cpp"
+         "${bridge_main}/receive_protocol.cpp"
          "${bridge_main}/awdl_schedule.cpp" "${bridge_main}/mdns_wire.cpp"
          "${bridge_main}/peer_directory.cpp" "${bridge_main}/bplist.cpp" "${bridge_main}/send_wire.cpp"
     INCLUDE_DIRS "." "${bridge_main}"

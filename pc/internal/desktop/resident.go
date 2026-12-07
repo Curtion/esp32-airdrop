@@ -1,10 +1,6 @@
 package desktop
 
-import (
-	"fmt"
-
-	"github.com/Curtion/esp32-airdrop/pc/internal/session"
-)
+import "github.com/Curtion/esp32-airdrop/pc/internal/session"
 
 // ResidentShell is the desktop boundary shared by the window and the tray.
 type ResidentShell interface {
@@ -14,8 +10,8 @@ type ResidentShell interface {
 	SetOpenAtLogin(bool) error
 	ShowMain()
 	HideMain()
-	Foreground() bool
-	Notify(title, body string, click func()) error
+	ShowReceiveOverlay(*ReceiveOverlay)
+	HideReceiveOverlay()
 	SyncTray(TrayState)
 	Quit()
 }
@@ -28,9 +24,10 @@ type TrayState struct {
 // Resident handles native menu and window callbacks on the UI thread.
 type Resident struct {
 	quitRejections uint64
-	receives       func() []session.Outcome
+	receives       func() (session.Snapshot, []session.Outcome)
 	screen         *Screen
 	shell          ResidentShell
+	overlay        *ReceiveOverlay
 	login          bool
 	loginError     string
 	quitting       bool
@@ -39,6 +36,7 @@ type Resident struct {
 
 func NewResident(screen *Screen, shell ResidentShell) *Resident {
 	r := &Resident{screen: screen, shell: shell, receives: screen.controller.WatchReceives()}
+	r.overlay = newReceiveOverlay(r)
 	screen.Files, screen.resident = shell, r
 	return r
 }
@@ -61,8 +59,14 @@ func (r *Resident) CloseRequested() bool {
 }
 
 func (r *Resident) Sync() {
-	state := r.screen.controller.Snapshot()
+	state, outcomes := r.receives()
 	r.screen.sync(state)
+	for _, out := range outcomes {
+		if out.AutoOpenFolder && out.Status == session.TransferSucceeded && len(out.Paths) > 0 {
+			r.shell.RevealPath(out.Paths[0])
+		}
+	}
+	r.overlay.sync(state, outcomes)
 	if state.QuitReady && !r.quitting {
 		r.quitting = true
 		r.shell.Quit()
@@ -72,12 +76,6 @@ func (r *Resident) Sync() {
 		r.quitRejections = state.QuitRejections
 		r.RequestQuit()
 	}
-	outcomes := r.receives()
-	if len(outcomes) > 0 && state.ReceiveNotifications && !r.shell.Foreground() {
-		for _, out := range outcomes {
-			r.notify(out)
-		}
-	}
 	tray := TrayState{Connection: "连接桥接器", Login: r.login}
 	if state.Phase == session.Connected {
 		tray.Connection = "断开桥接器"
@@ -85,30 +83,6 @@ func (r *Resident) Sync() {
 	if r.tray != tray {
 		r.tray = tray
 		r.shell.SyncTray(tray)
-	}
-}
-
-func (r *Resident) notify(out session.Outcome) {
-	title := "接收失败"
-	body := out.Detail
-	var click func()
-	if out.Status == session.TransferSucceeded && len(out.Paths) > 0 {
-		title, body = "接收完成", out.Name
-		if len(out.Paths) > 1 {
-			body = fmt.Sprintf("%s 等 %d 个文件", body, len(out.Paths))
-		}
-		path := out.Paths[0]
-		click = func() {
-			if err := r.shell.OpenPath(path); err != nil {
-				r.screen.setNotice("无法打开接收的文件：" + err.Error())
-				r.Show()
-			}
-		}
-	} else if out.Status == session.TransferCancelled {
-		title = "接收已中止"
-	}
-	if err := r.shell.Notify(title, out.Peer.DisplayName()+" · "+body, click); err != nil {
-		r.screen.setNotice("无法显示接收通知：" + err.Error())
 	}
 }
 

@@ -17,7 +17,7 @@
 namespace bridge {
 namespace {
 
-constexpr uint8_t version = 1;
+constexpr uint8_t version = 2;
 constexpr uint32_t inactivity_ms = 15'000;
 constexpr uint64_t max_file_size = 1ull << 30;
 constexpr std::string_view firmware_version = CONFIG_BRIDGE_FIRMWARE_VERSION;
@@ -117,7 +117,8 @@ void Session::dispatch(Frame frame, uint32_t now_ms) {
     if (frame.type != Type::send_data) {
         expire(now_ms);
     }
-    if (frame.type == Type::recv_ack || (frame.type == Type::transfer_abort && frame.id >= 0x80000001)) {
+    if (frame.type == Type::recv_ack || frame.type == Type::recv_ask_reply ||
+        (frame.type == Type::transfer_abort && frame.id >= 0x80000001)) {
         if (active_ && frame.id >= 0x80000001 && receive::dispatch(frame)) last_activity_ms_ = now_ms;
         return;
     }

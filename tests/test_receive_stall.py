@@ -66,6 +66,7 @@ class ReceiveStallTests(unittest.TestCase):
                      patch("tempfile.TemporaryFile", return_value=disk), BridgeConnection(port) as bridge:
                     bridge.open_session(keepalive=False)
                     bridge.next_event()
+                    port.approve(bridge, transfer)
                     port.responses.put(encode(Frame(Type.RECV_BEGIN, transfer, bytes(24))))
                     self.assertEqual(bridge.next_event().type, Type.RECV_BEGIN)
                     block = encode(Frame(Type.RECV_DATA, transfer, bytes(4096)))
@@ -95,6 +96,7 @@ class ReceiveStallTests(unittest.TestCase):
              BridgeConnection(port, heartbeat_interval=.04) as bridge, ThreadPoolExecutor(1) as executor:
             bridge.open_session()
             bridge.next_event()
+            port.approve(bridge, old)
             port.responses.put(encode(Frame(Type.RECV_BEGIN, old, bytes(24))))
             self.assertEqual(bridge.next_event().type, Type.RECV_BEGIN)
             block = encode(Frame(Type.RECV_DATA, old, bytes(4096)))
@@ -128,6 +130,7 @@ class ReceiveStallTests(unittest.TestCase):
                 # A small new archive must progress while the old disk call is still blocked.
                 archive = sample_archive()
                 with tempfile.TemporaryDirectory() as output, Receiver(bridge, output, report=lambda _: None) as receiver:
+                    port.approve(bridge, new)
                     for frame in (Frame(Type.RECV_BEGIN, new, bytes(24)), Frame(Type.RECV_DATA, new, archive)):
                         port.responses.put(encode(frame))
                         actual = bridge.next_event()

@@ -7,7 +7,8 @@ import time
 
 from .bridge_cli import describe_log, describe_stats
 from .bridge_protocol import (
-    HEADER_SIZE, Capabilities, Frame, FrameDecoder, Log, LogLevel, LogModule, Type, command_ack, encode,
+    HEADER_SIZE, PROTOCOL_VERSION, Capabilities, Frame, FrameDecoder, Log, LogLevel, LogModule,
+    Type, command_ack, encode,
 )
 from .bridge_session import BridgeConnection, CommandError, TRUSTED_SERIAL, open_port
 from .check_health import check_board_health
@@ -164,7 +165,7 @@ def check_takeover(bridge, port):
     # be gone by the time the new OFF session's HELLO_ACK is published.
     request_id = 0x50000000
     pings = [Frame(Type.PING, request_id + i, struct.pack("<I", i)) for i in range(2)]
-    hello = Frame(Type.HELLO, request_id + 2, bytes([1, 1, LogLevel.OFF, 0]))
+    hello = Frame(Type.HELLO, request_id + 2, bytes([PROTOCOL_VERSION, 1, LogLevel.OFF, 0]))
     start = len(port.frames)
     write_all(port, b"".join(encode(frame) for frame in [*pings, hello]))
     bridge.ping(0x76543210)

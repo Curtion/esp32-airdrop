@@ -135,7 +135,7 @@ func TestBusyPortCanRetryAfterAnotherAppReleasesIt(t *testing.T) {
 func TestIncompatibleFirmwareShowsRemedy(t *testing.T) {
 	ports := simulator.New()
 	b := ports.Add(serial.Port{Name: "COM8", Serial: "B"}, "客厅桥接器")
-	b.SetVersion(2)
+	b.SetVersion(1)
 	c, tt := startDisplay(t, ports)
 	waitText(t, c, tt, "协议版本不兼容", "请更新桥接器固件或上位机")
 }

@@ -33,7 +33,7 @@ struct Ring {
 
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 Ring<4096> rx;
-Ring<16384> tx;  // Holds nearly four full 4112-byte v1 frames for bubble-free USB IN streaming.
+Ring<16384> tx;  // Holds nearly four full 4112-byte frames for bubble-free USB IN streaming.
 StaticSemaphore_t rx_event_storage, tx_event_storage, writer_storage;
 SemaphoreHandle_t rx_event, tx_event, writer;
 intr_handle_t interrupt_handle;

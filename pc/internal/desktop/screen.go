@@ -20,18 +20,20 @@ type Screen struct {
 	light, dark *ui.Theme
 	peerUI      peerFeedback
 
-	state                *ui.Signal[session.Snapshot]
-	history              *ui.Signal[session.History]
-	settingsOpen         *ui.Signal[bool]
-	confirmDisconnect    *ui.Signal[bool]
-	confirmQuit          *ui.Signal[bool]
-	confirmedTransfer    *session.Transfer
-	themeChoice          *ui.Signal[string]
-	receiveNotifications *ui.Signal[bool]
-	login                *ui.Signal[bool]
-	loginError           *ui.Signal[string]
-	notice               *ui.Signal[string]
-	dismissedOutcome     *ui.Signal[time.Time]
+	state              *ui.Signal[session.Snapshot]
+	history            *ui.Signal[session.History]
+	settingsOpen       *ui.Signal[bool]
+	confirmDisconnect  *ui.Signal[bool]
+	confirmQuit        *ui.Signal[bool]
+	confirmedTransfer  *session.Transfer
+	themeChoice        *ui.Signal[string]
+	receiveMode        *ui.Signal[string]
+	showReceiveOverlay *ui.Signal[bool]
+	autoOpenFolder     *ui.Signal[bool]
+	login              *ui.Signal[bool]
+	loginError         *ui.Signal[string]
+	notice             *ui.Signal[string]
+	dismissedOutcome   *ui.Signal[time.Time]
 }
 
 func sameValue[T any](a, b T) bool { return reflect.DeepEqual(a, b) }
@@ -39,20 +41,22 @@ func sameValue[T any](a, b T) bool { return reflect.DeepEqual(a, b) }
 func New(controller *session.Controller) *Screen {
 	state := controller.Snapshot()
 	return &Screen{
-		controller:           controller,
-		state:                ui.NewSignalFunc(state, sameValue[session.Snapshot]),
-		history:              ui.NewSignalFunc(controller.History(), sameValue[session.History]),
-		settingsOpen:         ui.NewSignal(false),
-		confirmDisconnect:    ui.NewSignal(false),
-		confirmQuit:          ui.NewSignal(false),
-		themeChoice:          ui.NewSignal(state.Theme),
-		receiveNotifications: ui.NewSignal(state.ReceiveNotifications),
-		login:                ui.NewSignal(false),
-		loginError:           ui.NewSignal(""),
-		notice:               ui.NewSignal(""),
-		dismissedOutcome:     ui.NewSignal(time.Time{}),
-		light:                hardwareTheme(false),
-		dark:                 hardwareTheme(true),
+		controller:         controller,
+		state:              ui.NewSignalFunc(state, sameValue[session.Snapshot]),
+		history:            ui.NewSignalFunc(controller.History(), sameValue[session.History]),
+		settingsOpen:       ui.NewSignal(false),
+		confirmDisconnect:  ui.NewSignal(false),
+		confirmQuit:        ui.NewSignal(false),
+		themeChoice:        ui.NewSignal(state.Theme),
+		receiveMode:        ui.NewSignal(state.ReceiveMode),
+		showReceiveOverlay: ui.NewSignal(state.ShowReceiveOverlay),
+		autoOpenFolder:     ui.NewSignal(state.AutoOpenFolder),
+		login:              ui.NewSignal(false),
+		loginError:         ui.NewSignal(""),
+		notice:             ui.NewSignal(""),
+		dismissedOutcome:   ui.NewSignal(time.Time{}),
+		light:              hardwareTheme(false),
+		dark:               hardwareTheme(true),
 	}
 }
 
@@ -63,7 +67,9 @@ func (s *Screen) sync(state session.Snapshot) {
 	s.state.Set(state)
 	// Editing controls also return to the committed value when persistence fails.
 	s.themeChoice.Set(state.Theme)
-	s.receiveNotifications.Set(state.ReceiveNotifications)
+	s.receiveMode.Set(state.ReceiveMode)
+	s.showReceiveOverlay.Set(state.ShowReceiveOverlay)
+	s.autoOpenFolder.Set(state.AutoOpenFolder)
 	s.history.Set(s.controller.History())
 	if s.resident != nil {
 		s.login.Set(s.resident.login)
@@ -81,8 +87,12 @@ func (s *Screen) View() {
 	connected := func() bool { return state().Phase == session.Connected }
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background)).Children(func() {
 		s.header(c)
+		s.receiveAuthorizationBar(c)
 		s.noticeBar()
-		ui.Show(func() bool { return state().Active != nil }, func() { s.transferBar() })
+		ui.Show(func() bool {
+			view := state()
+			return view.Active != nil || view.ReservedReceive != nil
+		}, s.transferBar)
 		ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Padding(9, 12), style.Gap(6),
 				style.BorderWidth(0, 0, 1, 0), style.BorderColor(style.Palette.Border)).Children(func() {
@@ -188,8 +198,13 @@ func (s *Screen) header(c *ui.Context) {
 	display := ui.NewMemo(func() connectionDisplay {
 		view := state()
 		d := describe(view, c.Theme())
-		if view.Active != nil {
+		switch {
+		case view.PendingReceive != nil:
+			d.status, d.led = "等待确认", c.Theme().Warning
+		case view.Active != nil:
 			d.status, d.led = "传输中", c.Theme().Warning
+		case view.ReservedReceive != nil:
+			d.status, d.led = "等待接收", c.Theme().Warning
 		}
 		return d
 	})
@@ -201,10 +216,10 @@ func (s *Screen) header(c *ui.Context) {
 	}
 	ui.Row().Style(style.Width(style.Fill), style.Padding(8, 12), style.Align(style.Center), style.Gap(8),
 		style.Background(style.Palette.Surface), style.BorderWidth(0, 0, 1, 0), style.BorderColor(style.Palette.Border)).Children(func() {
-		s.indicator(c, func() style.Color { return display.Get().led }, func() bool { return connected() || state().Active != nil })
+		indicator(c, 24, func() style.Color { return display.Get().led }, func() bool { return connected() || state().Active != nil })
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
 			ui.Show(func() bool { return connected() && len(state().Bridges) > 1 }, func() {
-				switcher := ui.ButtonBase().Key("bridge-selector").Label("切换桥接器").Disabled(func() bool { return state().Active != nil }).
+				switcher := ui.ButtonBase().Key("bridge-selector").Label("切换桥接器").Disabled(func() bool { return state().TransferBusy() }).
 					Style(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(3), style.Padding(1, 4),
 						style.Radius(4), style.AlignSelf(style.Start), style.Hover(style.Background(controlPalette.Hover)))
 				switcher.Children(func() {
@@ -266,7 +281,7 @@ func (s *Screen) header(c *ui.Context) {
 }
 
 // Paint the LED at 2x and update it only when its color, theme or active state changes.
-func (s *Screen) indicator(c *ui.Context, color func() style.Color, lit func() bool) {
+func indicator(c *ui.Context, size float32, color func() style.Color, lit func() bool) {
 	type indicatorState struct {
 		theme *ui.Theme
 		led   style.Color
@@ -274,7 +289,7 @@ func (s *Screen) indicator(c *ui.Context, color func() style.Color, lit func() b
 	}
 	appearance := ui.NewMemo(func() indicatorState { return indicatorState{c.Theme(), color(), lit()} })
 	badge := ui.NewCanvas(48, 48)
-	element := ui.Box().Style(style.Width(24), style.Height(24)).AccessHidden(true)
+	element := ui.Box().Style(style.Width(size), style.Height(size)).AccessHidden(true)
 	ui.Watch(appearance.Get, func(_, _ indicatorState) { element.Repaint() })
 	element.Draw(func(painter *ui.Painter, r ui.Rect) {
 		current := appearance.Peek()

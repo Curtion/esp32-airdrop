@@ -182,7 +182,15 @@ func handshake(ctx context.Context, traffic *traffic, ports serial.Transport, po
 			if !ok {
 				return nil, info, io.EOF
 			}
-			if e.Err != nil || e.Frame.ID != id {
+			if e.Err != nil {
+				continue
+			}
+			if e.Frame.Type == wire.Ready && e.Frame.ID == 0 {
+				if _, err := wire.ParseReady(e.Frame.Payload); errors.Is(err, wire.ErrUnsupportedVersion) {
+					return nil, info, err
+				}
+			}
+			if e.Frame.ID != id {
 				continue
 			}
 			switch e.Frame.Type {

@@ -1,4 +1,4 @@
-// Package wire encodes and decodes the v1 USB protocol in docs/protocol.md.
+// Package wire encodes and decodes the v2 USB protocol in docs/protocol.md.
 package wire
 
 import (
@@ -31,6 +31,8 @@ const (
 	RecvData      = 0x21
 	RecvEnd       = 0x23
 	RecvAck       = 0x24
+	RecvAsk       = 0x25
+	RecvAskReply  = 0x26
 	SendStart     = 0x30
 	SendState     = 0x31
 	SendCredit    = 0x32
@@ -45,7 +47,7 @@ type Frame struct {
 	Payload []byte
 }
 
-var errLength = errors.New("USB frame payload exceeds v1 limit")
+var errLength = errors.New("USB frame payload exceeds protocol limit")
 
 func checksum(prefix, payload []byte) uint32 {
 	return crc32.Update(crc32.ChecksumIEEE(prefix), crc32.IEEETable, payload)

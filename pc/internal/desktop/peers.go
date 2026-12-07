@@ -53,7 +53,7 @@ func (s *Screen) nearby(c *ui.Context, state func() session.Snapshot) {
 	t, p := st.Palette, controlPalette
 	busy := func() bool {
 		v := state()
-		return v.RefreshingPeers() || v.Active != nil
+		return v.RefreshingPeers() || v.TransferBusy()
 	}
 	refreshing := func() bool { return state().RefreshingPeers() }
 	listRefresh := func() bool { return state().PeerRefresh == session.PeerRefreshList }
@@ -88,21 +88,21 @@ func (s *Screen) nearby(c *ui.Context, state func() session.Snapshot) {
 	pulse := ui.NewAnimated(0, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true})
 	ui.Watch(func() session.PeerRefreshKind {
 		v := state()
-		if v.Active != nil {
+		if v.TransferBusy() {
 			return session.PeerRefreshIdle
 		}
 		return v.PeerRefresh
 	}, func(kind, _ session.PeerRefreshKind) {
 		if kind == session.PeerRefreshList {
 			pulse.Play([]ui.Keyframe{{Value: 0}, {At: 1100 * time.Millisecond, Value: 1, Ease: ui.Bounce(ui.EaseInOut)}}, ui.KeyframeOptions{Repeat: ui.RepeatForever})
-		} else if ui.Untrack(state).Active != nil {
+		} else if ui.Untrack(state).TransferBusy() {
 			pulse.Jump(0)
 		} else {
 			pulse.Set(0)
 		}
 	})
 	content := ui.Column().Key("peers-content").Busy(listRefresh).Style(st.Width(st.Fill), st.Opacity(func() float32 {
-		if c.Preferences().ReduceMotion || state().Active != nil {
+		if c.Preferences().ReduceMotion || state().TransferBusy() {
 			return 1
 		}
 		return 1 - 0.24*pulse.Get()
@@ -139,7 +139,13 @@ func (s *Screen) nearby(c *ui.Context, state func() session.Snapshot) {
 	})
 	ui.Show(func() bool { return count() > 0 }, func() {
 		ui.Text(func() string {
-			if state().Active != nil {
+			v := state()
+			switch {
+			case v.PendingReceive != nil:
+				return "有待确认的接收请求，处理后可再发送。"
+			case v.ReservedReceive != nil:
+				return "正在等待接收，完成后可再发送。"
+			case v.Active != nil:
 				return "传输进行中，完成后可再发送。"
 			}
 			return "将单个文件拖到苹果设备上即可发送。"
@@ -153,13 +159,13 @@ func (s *Screen) peerRow(c *ui.Context, peer *ui.Store[wire.Peer], state func() 
 	t, p := st.Palette, controlPalette
 	mac := peer.Peek().MAC
 	name := func() string { return peer.Get().DisplayName() }
-	busy := func() bool { return state().Active != nil }
+	busy := func() bool { return state().TransferBusy() }
 	pending := func() bool { return slices.Contains(state().PendingNameMACs, mac) }
 	dragging := ui.NewSignal(false)
 	flash := ui.NewAnimated(0, ui.Animation{Duration: 600 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true})
 	ui.Watch(func() uint64 {
 		v := state()
-		if v.Active != nil || !slices.Contains(v.HighlightedMACs, mac) {
+		if v.TransferBusy() || !slices.Contains(v.HighlightedMACs, mac) {
 			return 0
 		}
 		return v.PeerHighlightSeq
@@ -185,10 +191,10 @@ func (s *Screen) peerRow(c *ui.Context, peer *ui.Store[wire.Peer], state func() 
 	type rowColors struct{ border, background st.Color }
 	colors := ui.NewMemo(func() rowColors {
 		switch {
-		case dragging.Get():
-			return rowColors{t.Accent, p.AccentSoft}
 		case busy():
 			return rowColors{t.Border, t.Surface}
+		case dragging.Get():
+			return rowColors{t.Accent, p.AccentSoft}
 		case flash.Get() > 0.01:
 			theme := c.Theme()
 			return rowColors{theme.Border.Mix(theme.Accent, flash.Get()), theme.Surface.Mix(theme.Accent, 0.12*flash.Get())}
@@ -232,7 +238,7 @@ func (s *Screen) peerRow(c *ui.Context, peer *ui.Store[wire.Peer], state func() 
 			}).Style(st.FontSize(11), st.TextColor(t.TextMuted), st.Grow(1), st.MinWidth(0), st.MaxLines(1))
 			ui.Text(func() string { return fmt.Sprintf("%d dBm", peer.Get().RSSI) }).Style(st.Font("Consolas"), st.FontSize(11), st.TextColor(t.TextMuted))
 			ui.Text(func() string {
-				if dragging.Get() {
+				if !busy() && dragging.Get() {
 					return "松手发送"
 				}
 				return "发文件"

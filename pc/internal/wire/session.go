@@ -6,16 +6,18 @@ import (
 	"unicode/utf8"
 )
 
+const Version byte = 2
+
 var (
 	ErrUnsupportedVersion = errors.New("unsupported USB protocol version")
-	errPayload            = errors.New("malformed v1 payload")
+	errPayload            = errors.New("malformed USB payload")
 )
 
 func HelloPayload(open bool) []byte {
 	if open {
-		return []byte{1, 1, 2, 0} // OPEN with WARN logging
+		return []byte{Version, 1, 2, 0} // OPEN with WARN logging
 	}
-	return []byte{1, 0, 0, 0}
+	return []byte{Version, 0, 0, 0}
 }
 
 type Capabilities struct {
@@ -44,7 +46,7 @@ func ParseHelloAck(p []byte) (Capabilities, error) {
 	if len(p) < 20 {
 		return Capabilities{}, errPayload
 	}
-	if p[0] != 1 {
+	if p[0] != Version {
 		return Capabilities{}, ErrUnsupportedVersion
 	}
 	firmware, tail, err := readText(p[18:], 32)
@@ -104,7 +106,7 @@ func ParseReady(p []byte) (byte, error) {
 	if len(p) != 2 {
 		return 0, errPayload
 	}
-	if p[0] != 1 {
+	if p[0] != Version {
 		return 0, ErrUnsupportedVersion
 	}
 	return p[1], nil

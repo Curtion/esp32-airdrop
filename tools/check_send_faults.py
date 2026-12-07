@@ -70,7 +70,8 @@ def main():
     parser.add_argument("--port")
     parser.add_argument("--mac", required=True)
     parser.add_argument("--host-key-alias")
-    parser.add_argument("--case", choices=CASES, nargs="+", default=list(CASES))
+    parser.add_argument("--case", choices=CASES, nargs="+", default=["reject"],
+                        help="selected send faults (default: reject)")
     args = parser.parse_args()
     try:
         peer, _ = mac_identity(args.mac, args.host_key_alias)

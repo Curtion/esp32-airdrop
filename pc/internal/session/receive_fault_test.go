@@ -44,7 +44,7 @@ func TestReceiveFailureRemovesStagingAndEveryPartialMember(t *testing.T) {
 				if name == "wrong crc" {
 					contentLen = uint64(len(data))
 				}
-				beginReceive(t, b, 2, contentLen, 0)
+				beginReceive(t, c, b, 2, contentLen, 0)
 				if name == "bad USB frame" || name == "unplug" || name == "cancel" || name == "peer abort" {
 					// Send enough bytes to stage the first file while keeping the archive open.
 					emitReceive(t, b, wire.RecvData, data[:len(data)-4])
@@ -149,7 +149,7 @@ func TestFailedCommitWriteRollsBackAndLeavesReopenedSessionReady(t *testing.T) {
 		c.ChangeSaveDir(save)
 		synctest.Wait()
 		data := dvzipMembers("a", "b")
-		beginReceive(t, b, 2, 0, 0)
+		beginReceive(t, c, b, 2, 0, 0)
 		emitReceive(t, b, wire.RecvData, data)
 		select {
 		case ok := <-seen:

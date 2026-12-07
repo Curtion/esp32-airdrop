@@ -1,6 +1,6 @@
 # 上位机接收授权、右下角接收浮窗与自动打开文件夹规格
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
@@ -134,7 +134,8 @@ Status: ready-for-agent
 - **接缝 3 — 桥接器纯编解码与 Python 串口边界（承袭既有宿主机帧测试、Unity 与 `MemoryCdc` 回归）**：
   - 覆盖 `bplist00` 提取 `SenderComputerName` 与 `Files[0].FileName`（含 UTF-16BE 中文、超长整码点截断、缺字段与畸形输入兜底）、`RECV_ASK` / `RECV_ASK_REPLY` 帧编解码边界，以及 Python `v2` 协议与自动/手动接收脚手架回归。
 - **接缝 4 — 真实硬件端到端验收（承袭既有 ESP32-C5 + Mac mini 实机基线）**：
-  - 烧录 `v2` 固件并用原生 Windows **上位机**配合局域网 Mac mini 实测：手动模式下 Mac 发起原生隔空投送时停在“等待中…”，点击接受后开始传输并核验文件完整；点击拒绝时 Mac 收到拒收；Mac 侧主动取消时浮窗同步关闭；60 秒无人操作超时自动释放；裸 `/Upload` 请求被拒；验证“自动打开文件夹”高亮定位文件与“完成停留 10 秒”交互体验。
+  - 按[实机验收流程](../../docs/testing-env.md)复用已通过的证据，每个改动涉及的实机功能验一次。一笔成功接收同时观察 Mac 等待、Windows 授权、焦点、进度、完成停留及文件校验。需要验证系统“打开”或资源管理器定位时，复用这笔落盘文件，各执行一次。
+  - 拒绝、发送方撤回、60 秒超时分别以一次未上传文件的授权请求验证。裸 `/Upload` 使用空请求验证门禁。配置组合、主题与前后台切换由接缝 2 覆盖。
 
 ## Out of Scope
 
@@ -148,3 +149,19 @@ Status: ready-for-agent
 
 - **领域与架构真源**：本规格严格遵循 [GLOSSARY.md](../../GLOSSARY.md)（含新增术语 **接收授权**）、[ADR-0001](../../docs/adr/0001-stateless-usb-binary-bridge.md)、[ADR-0002](../../docs/adr/0002-compact-binary-control-payloads.md)、[ADR-0006](../../docs/adr/0006-mygo-native-ui-desktop-host.md)、[ADR-0009](../../docs/adr/0009-asymmetric-usb-flow-control-and-streaming-receive-commit.md)、[ADR-0010](../../docs/adr/0010-mygo-retained-ui.md) 及 [ADR-0011](../../docs/adr/0011-stateless-receive-authorization-v2.md)；实机验收遵守 [docs/testing-env.md](../../docs/testing-env.md) 的串口安全规范（严禁触碰非 `303A:1001` 端口）。
 - **原型选型结论与归档**：已通过一次性 HTML 原型对比 A（精密硬件单栏条）、B（纵向文件聚焦卡片）、C（宽幅横排快捷托盘）三套浮窗方案，确认采用 **方案 A**；实施进入主分支前须移除工作区中的一次性 HTML 原型文件（可按原型流程保留在独立归档分支作为原始设计参考，不随正式代码入主分支）。
+
+## Comments
+
+2026-12-07，四个工单已在 `codex/receive-auth-overlay` 完成。实机版本、操作、两端文件摘要与 macOS 选择器的时序差异见[工单 04](issues/04-dual-theme-visual-audit-and-hardware-e2e.md)。后续验收按变更范围复用证据。
+
+### Standards
+
+- 已修复网页将历史 v1 固件的有效启动帧误判为超时的问题。网页识别 v1 和 v2 的合法启动帧，桌面会话遵循 v2 握手。见 `065d084`。
+- 固件从两个名称字段的容量推导授权载荷上限，并在编译时核对 v2 的字段限制。见 `4280eb0`。
+
+### Spec
+
+- 主窗口在授权获准、等待上传时立即显示发送方和文件名，即使关闭浮窗也能查看和取消。模拟桥接器覆盖延迟上传和同编号请求替换。见 `1511e3f`。
+- 两项审查共同指出的历史固件刷写问题已随 `065d084` 修复。最终离线回归通过，Go 218 项（含子测试）、Python 83 项、Web 37 项和宿主机 CTest 9 项，另通过 Go vet 与 Web 类型检查。
+
+最终 Windows amd64 上位机和 ESP32-C5 固件均已构建。与工单 04 实际烧录的 v2 镜像相比，最终固件五个装载段的地址及长度一致，仅应用描述符的 48 个字节不同。本轮流程修订与审查修复均采用离线验证。

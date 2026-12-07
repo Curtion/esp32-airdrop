@@ -1,19 +1,20 @@
-"""Stream-receive a v1 archive directly into staged files and commit on completion."""
+"""Authorize incoming transfers and stream their archives into staged files."""
 
 import struct
 import time
 import zlib
 from pathlib import Path
 
-from .bridge_protocol import ARCHIVE_LIMIT, Status, Type
+from .bridge_protocol import ARCHIVE_LIMIT, ReceiveAsk, Status, Type
 from .receive_archive import ArchiveIntegrityError, ArchiveStream
 
 
 class Receiver:
-    def __init__(self, bridge, output, report=print):
+    def __init__(self, bridge, output, report=print, *, auto_accept=False):
         self.bridge = bridge
         self.output = Path(output)
         self.report = report
+        self.auto_accept = auto_accept
         self.transfer_id = None
         self._stream = None
         self.published = ()
@@ -140,16 +141,38 @@ class Receiver:
             return
         self._publish()
 
+    def _ask(self, frame):
+        try:
+            ask = ReceiveAsk.decode(frame.payload)
+        except ValueError as exc:
+            self.report(f"Rejecting invalid RECV_ASK {frame.id:#x}: {exc}")
+            accept = False
+        else:
+            sender = ask.sender_name or ask.peer_mac.hex(":")
+            self.report(f"RECV_ASK {frame.id:#x}  sender={sender!r}  file={ask.primary_name!r}  "
+                        f"expected_files={ask.expected_files}  expected_size={ask.expected_size}")
+            if not self.auto_accept:
+                self.report(f"Enter 'accept {frame.id:#x}' or 'reject {frame.id:#x}' within 60 seconds")
+                return
+            accept = True
+        try:
+            self.bridge.reply_receive_ask(frame.id, accept=accept)
+        except ConnectionAbortedError:
+            self.report(f"Receive authorization {frame.id:#x} expired")
+
     def handle(self, frame):
         if frame.type == Type.READY:
             self.close()
-        if frame.type == Type.RECV_BEGIN:
+        elif frame.type == Type.RECV_ASK:
+            self._ask(frame)
+        elif frame.type == Type.RECV_BEGIN:
             self._begin(frame)
+        elif frame.type == Type.TRANSFER_ABORT and frame.id >= 0x80000001:
+            if self.transfer_id == frame.id:
+                self.close()
+            self.report(f"Receive {frame.id:#x} aborted (reason {frame.payload.hex()})")
         elif frame.id == self.transfer_id:
             if frame.type == Type.RECV_DATA:
                 self._data(frame.payload)
             elif frame.type == Type.RECV_END:
                 self._end(frame)
-            elif frame.type == Type.TRANSFER_ABORT:
-                self.close()
-                self.report(f"Receive aborted (reason {frame.payload.hex()})")

@@ -36,6 +36,9 @@ public:
     // For an admitted incoming request, poll cancellation between socket waits.
     // A server read keeps its ordinary per-operation inactivity timeout.
     bool watch(const std::atomic_bool* cancel);
+    // Nonblocking check while waiting for an incoming request's host decision.
+    // Leaves any pipelined application bytes buffered for the HTTP reader.
+    bool poll_open();
     int read(std::span<uint8_t> buffer);
     bool write(std::span<const uint8_t> data);
     bool write(std::string_view data);

@@ -26,7 +26,7 @@ func New() *Transport { return &Transport{ports: make(map[serial.Port]*Bridge)} 
 func (t *Transport) Add(port serial.Port, name string) *Bridge {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	b := &Bridge{name: name, version: 1, stats: [40]byte{18: 6, 19: 1}}
+	b := &Bridge{name: name, version: wire.Version, stats: [40]byte{18: 6, 19: 1}}
 	t.ports[port] = b
 	return b
 }
@@ -171,13 +171,13 @@ func (b *Bridge) reply(f wire.Frame) *wire.Frame {
 		if len(f.Payload) != 4 {
 			return nil
 		}
-		if b.version != 1 {
+		if b.version != f.Payload[0] {
 			out.Type = wire.CmdAck
-			out.Payload = []byte{2, 0}
+			out.Payload = []byte{wire.StatusUnsupportedVersion, 0}
 			break
 		}
 		p := make([]byte, 20)
-		p[0], p[1] = 1, f.Payload[1]
+		p[0], p[1] = b.version, f.Payload[1]
 		binary.LittleEndian.PutUint16(p[2:4], 4096)
 		binary.LittleEndian.PutUint64(p[4:12], 1<<30)
 		p[19] = byte(len(b.name))

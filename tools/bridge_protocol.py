@@ -1,4 +1,4 @@
-"""ESP32-C5 USB v1 wire format (docs/protocol.md)."""
+"""ESP32-C5 USB v2 wire format (docs/protocol.md)."""
 
 import struct
 import zlib
@@ -6,11 +6,18 @@ from dataclasses import dataclass
 from enum import IntEnum
 
 MAGIC = b"\x00AD\xff"
+PROTOCOL_VERSION = 2
 MAX_PAYLOAD = 4096
 ARCHIVE_LIMIT = 1 << 30
 _PREFIX = struct.Struct("<4sBBHI")
 _CRC = struct.Struct("<I")
 HEADER_SIZE = _PREFIX.size + _CRC.size
+
+
+class ProtocolVersionError(ValueError):
+    def __init__(self, version=None):
+        actual = "" if version is None else f" {version}"
+        super().__init__(f"unsupported protocol version{actual}, expected {PROTOCOL_VERSION}")
 
 
 class Type(IntEnum):
@@ -31,6 +38,8 @@ class Type(IntEnum):
     RECV_DATA = 0x21
     RECV_END = 0x23
     RECV_ACK = 0x24
+    RECV_ASK = 0x25
+    RECV_ASK_REPLY = 0x26
     SEND_START = 0x30
     SEND_STATE = 0x31
     SEND_CREDIT = 0x32
@@ -191,6 +200,26 @@ def _text(payload: bytes, offset: int, limit: int) -> tuple[str, int]:
 
 
 @dataclass(frozen=True)
+class ReceiveAsk:
+    peer_mac: bytes
+    expected_files: int
+    expected_size: int
+    sender_name: str
+    primary_name: str
+
+    @classmethod
+    def decode(cls, payload: bytes):
+        if len(payload) < 18:
+            raise ValueError("truncated RECV_ASK")
+        peer, files, size = struct.unpack_from("<6sHQ", payload)
+        sender, offset = _text(payload, 16, 80)
+        primary, end = _text(payload, offset, 255)
+        if end != len(payload):
+            raise ValueError("unexpected RECV_ASK trailing bytes")
+        return cls(peer, files, size, sender, primary)
+
+
+@dataclass(frozen=True)
 class Capabilities:
     version: int
     active: bool
@@ -205,8 +234,8 @@ class Capabilities:
         if len(payload) < 20:
             raise ValueError("truncated HELLO_ACK")
         version, flags, max_payload, max_file, mac = struct.unpack_from("<BBHQ6s", payload)
-        if version != 1:
-            raise ValueError(f"unexpected protocol version {version}")
+        if version != PROTOCOL_VERSION:
+            raise ProtocolVersionError(version)
         firmware, offset = _text(payload, 18, 32)
         name, end = _text(payload, offset, 64)
         if end != len(payload):

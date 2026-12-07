@@ -501,6 +501,10 @@ func TestTransferOrDisconnectCancelsRefreshAndErrorsIncrementSeq(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
+		askReceive(t, b, wire.ReceiveAsk{MAC: mac})
+		reqAsk := c.Snapshot().PendingReceive
+		c.AcceptReceive(reqAsk.Generation, reqAsk.ID)
+		synctest.Wait()
 		var begin [24]byte
 		copy(begin[:6], mac[:])
 		if err := b.Emit(wire.Frame{Type: wire.RecvBegin, ID: 0x80000001, Payload: begin[:]}); err != nil {

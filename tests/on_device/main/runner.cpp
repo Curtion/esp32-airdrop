@@ -40,7 +40,7 @@ void unity_log(const char* text) {
 }
 
 // Unity's single-threaded reporter emits characters. Package each line as one
-// v1 frame, keeping normal IDF console output on UART0.
+// USB frame, keeping normal IDF console output on UART0.
 extern "C" void __wrap_unity_putc(int c) {
     static std::array<char, 257> line;
     static size_t n;

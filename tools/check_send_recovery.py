@@ -200,7 +200,8 @@ def main():
     parser.add_argument("--port", help="restrict to this trusted USB bridge port")
     parser.add_argument("--mac", required=True, help="paired Mac SSH destination")
     parser.add_argument("--host-key-alias", help="paired Mac's known_hosts identity")
-    parser.add_argument("--case", choices=CASES, nargs="+", default=CASES)
+    parser.add_argument("--case", choices=CASES, nargs="+", default=["abort-transferring"],
+                        help="selected recovery checks (default: abort-transferring)")
     args = parser.parse_args()
     try:
         ssh = ssh_to_mac(args.mac, args.host_key_alias)

@@ -9,16 +9,18 @@ import (
 )
 
 type Preferences struct {
-	Theme                string `json:"theme"`
-	ReceiveNotifications bool   `json:"receive_notifications"`
-	SaveDir              string `json:"save_dir,omitempty"`
-	LastSerial           string `json:"last_bridge_serial,omitempty"`
+	Theme              string `json:"theme"`
+	ReceiveMode        string `json:"receive_mode"`
+	ShowReceiveOverlay bool   `json:"show_receive_overlay"`
+	AutoOpenFolder     bool   `json:"auto_open_folder"`
+	SaveDir            string `json:"save_dir,omitempty"`
+	LastSerial         string `json:"last_bridge_serial,omitempty"`
 }
 
 func Load(dir string) (Preferences, error) {
 	home, err := os.UserHomeDir()
 	defaultDir := filepath.Join(home, "Downloads", "AirDrop")
-	p := Preferences{SaveDir: defaultDir, Theme: "system", ReceiveNotifications: true}
+	p := Preferences{SaveDir: defaultDir, Theme: "system", ReceiveMode: "manual", ShowReceiveOverlay: true}
 	if err != nil {
 		return p, err
 	}
@@ -27,7 +29,22 @@ func Load(dir string) (Preferences, error) {
 		return p, nil
 	}
 	if err == nil {
-		err = json.Unmarshal(data, &p)
+		// The explicit pointer distinguishes an absent overlay setting from false.
+		settings := struct {
+			*Preferences
+			Overlay             *bool `json:"show_receive_overlay"`
+			LegacyNotifications *bool `json:"receive_notifications"`
+		}{Preferences: &p}
+		err = json.Unmarshal(data, &settings)
+		switch {
+		case settings.Overlay != nil:
+			p.ShowReceiveOverlay = *settings.Overlay
+		case settings.LegacyNotifications != nil:
+			p.ShowReceiveOverlay = *settings.LegacyNotifications
+		}
+		if p.ReceiveMode != "auto" {
+			p.ReceiveMode = "manual"
+		}
 		if p.Theme != "light" && p.Theme != "dark" {
 			p.Theme = "system"
 		}

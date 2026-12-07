@@ -5,6 +5,7 @@ import (
 
 	"github.com/Curtion/esp32-airdrop/pc/internal/desktop"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 //go:embed tray.png
@@ -15,6 +16,7 @@ type nativeShell struct {
 	tray     *mygo.Tray
 	resident *desktop.Resident
 	screen   *desktop.Screen
+	overlay  *mygo.Window
 	exiting  bool
 }
 
@@ -28,20 +30,54 @@ func (s *nativeShell) ShowMain() {
 }
 
 func (s *nativeShell) HideMain() { s.Window.Hide() }
-func (s *nativeShell) Foreground() bool {
-	return s.Window.IsVisible() && s.Window.IsFocused() && !s.Window.IsMinimized()
+
+func (s *nativeShell) ShowReceiveOverlay(panel *desktop.ReceiveOverlay) {
+	if s.overlay == nil {
+		w := mygo.NewWindow(mygo.WindowOptions{
+			Title: "接收浮窗", Width: desktop.ReceiveOverlayWidth, Height: desktop.ReceiveOverlayHeight,
+			Hidden: true, Panel: true, Frameless: true, AlwaysOnTop: true, SkipTaskbar: true,
+			// A frameless, fixed-size panel without a shadow owns its bottom
+			// pixels on Windows, so the system border cannot cover the rail.
+			DisableFocus: true, DisableResize: true, DisableShadow: true,
+			Content: ui.View(panel.View),
+		})
+		s.overlay = w
+		w.OnClose(func(e *mygo.CloseEvent) {
+			if !s.exiting {
+				e.PreventDefault()
+				panel.Dismiss()
+			}
+		})
+		off := mygo.Screen.OnDisplaysChanged(func() {
+			if w.IsVisible() {
+				s.positionReceiveOverlay()
+			}
+		})
+		w.OnClosed(func() { off(); s.overlay = nil })
+	}
+	s.positionReceiveOverlay()
+	s.overlay.ShowInactive()
+}
+
+func (s *nativeShell) positionReceiveOverlay() {
+	work := mygo.Screen.PrimaryDisplay().WorkArea
+	const margin = 16
+	s.overlay.SetBounds(mygo.Rectangle{
+		X:     work.X + max(0, work.Width-desktop.ReceiveOverlayWidth-margin),
+		Y:     work.Y + max(0, work.Height-desktop.ReceiveOverlayHeight-margin),
+		Width: desktop.ReceiveOverlayWidth, Height: desktop.ReceiveOverlayHeight,
+	})
+}
+
+func (s *nativeShell) HideReceiveOverlay() {
+	if s.overlay != nil {
+		s.overlay.Hide()
+	}
 }
 
 func (*nativeShell) WasOpenedAtLogin() bool      { return mygo.App.WasOpenedAtLogin() }
 func (*nativeShell) OpenAtLogin() bool           { return mygo.App.OpenAtLogin() }
 func (*nativeShell) SetOpenAtLogin(v bool) error { return mygo.App.SetOpenAtLogin(v) }
-func (*nativeShell) Notify(title, body string, click func()) error {
-	n := mygo.NewNotification(mygo.NotificationOptions{Title: title, Body: body})
-	if click != nil {
-		n.OnClick(click)
-	}
-	return n.Show()
-}
 
 func (s *nativeShell) Quit() { s.exiting = true; mygo.App.Quit() }
 func (s *nativeShell) SyncTray(state desktop.TrayState) {

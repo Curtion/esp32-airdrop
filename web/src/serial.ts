@@ -13,15 +13,17 @@ export interface SerialAdapter {
   select(log: (text: string) => void): Promise<FlashSession | null>
 }
 
-// docs/protocol.md: READY has a fixed v1 header, protocol byte 1 and a reset reason.
+// READY has a fixed header followed by the protocol version and reset reason.
 const readyHeader = [0x00, 0x41, 0x44, 0xff, 0x01, 0, 2, 0, 0, 0, 0, 0]
 
 function hasReady(bytes: Uint8Array) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   for (let i = 0; i + 18 <= bytes.length; i++) {
-    if (bytes[i + 16] !== 1 || !readyHeader.every((value, j) => bytes[i + j] === value)) continue
+    // The flasher can install historical v1 release packages as well as v2.
+    const version = bytes[i + 16]
+    if ((version !== 1 && version !== 2) || !readyHeader.every((value, j) => bytes[i + j] === value)) continue
     let crc = 0xffffffff
-    for (const byte of [...readyHeader, 1, bytes[i + 17]]) {
+    for (const byte of [...readyHeader, version, bytes[i + 17]]) {
       crc ^= byte
       for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0)
     }

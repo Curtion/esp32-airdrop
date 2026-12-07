@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -15,9 +16,11 @@ constexpr size_t max_ask_bytes = 64 * 1024;
 struct AskMetadata {
     uint16_t expected_files{};
     uint64_t expected_size{};
+    std::array<char, 81> sender_name{};
+    std::array<char, 256> primary_name{};
 };
 
-// Unknown or incomplete /Ask metadata yields two zero fields.
+// Names, the count of file dictionaries, and their combined size are independently optional.
 AskMetadata read_ask(std::span<const uint8_t> plist);
 
 }  // namespace bridge::bplist

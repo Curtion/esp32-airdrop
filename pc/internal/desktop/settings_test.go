@@ -15,7 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func TestSettingsPersistAppearanceDirectoryAndBackgroundNotifications(t *testing.T) {
+func TestSettingsPersistAllSixPreferences(t *testing.T) {
 	dir := t.TempDir()
 	dest := filepath.Join(t.TempDir(), "共享目录")
 	c := session.New(simulator.New(), dir)
@@ -36,7 +36,7 @@ func TestSettingsPersistAppearanceDirectoryAndBackgroundNotifications(t *testing
 		}
 	}
 	click("设置")
-	waitText(t, c, tt, "开机自启动", "默认保存目录", "后台接收系统通知", "外观主题", "跟随系统", "浅色", "深色")
+	waitText(t, c, tt, "开机自启动", "默认保存目录", "接收方式", "手动接受", "自动接受", "显示接收浮窗", "接收完成后自动打开文件夹", "外观主题", "跟随系统", "浅色", "深色")
 	click("开机自启动")
 	if !shell.login || !shell.tray.Login {
 		t.Fatal("设置与托盘的开机自启动不一致")
@@ -44,7 +44,9 @@ func TestSettingsPersistAppearanceDirectoryAndBackgroundNotifications(t *testing
 	click("选择目录")
 	waitText(t, c, tt, dest)
 	click("深色")
-	click("后台接收系统通知")
+	click("自动接受")
+	click("显示接收浮窗")
+	click("接收完成后自动打开文件夹")
 	// Opening config.json while Windows is replacing it can deny the rename.
 	// The controller publishes these preferences after the atomic save succeeds.
 	deadline := time.NewTimer(2 * time.Second)
@@ -54,13 +56,13 @@ func TestSettingsPersistAppearanceDirectoryAndBackgroundNotifications(t *testing
 		if state.PreferenceError != "" {
 			t.Fatal(state.PreferenceError)
 		}
-		if state.Theme == "dark" && !state.ReceiveNotifications && state.SaveDir == dest {
+		if state.Theme == "dark" && state.ReceiveMode == "auto" && !state.ShowReceiveOverlay && state.AutoOpenFolder && state.SaveDir == dest {
 			break
 		}
 		select {
 		case <-c.Changes():
 		case <-deadline.C:
-			t.Fatalf("等待设置提交超时：theme=%q notify=%v dir=%q", state.Theme, state.ReceiveNotifications, state.SaveDir)
+			t.Fatalf("等待设置提交超时：%+v", state)
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "config.json"))
@@ -71,7 +73,7 @@ func TestSettingsPersistAppearanceDirectoryAndBackgroundNotifications(t *testing
 	if err := json.Unmarshal(data, &saved); err != nil {
 		t.Fatal(err)
 	}
-	if saved["theme"] != "dark" || saved["receive_notifications"] != false || saved["save_dir"] != dest {
+	if saved["theme"] != "dark" || saved["receive_mode"] != "auto" || saved["show_receive_overlay"] != false || saved["auto_open_folder"] != true || saved["save_dir"] != dest {
 		t.Fatalf("偏好设置未写入：%s", data)
 	}
 	tt.Key(0, ui.KeyEscape)
@@ -137,7 +139,9 @@ func TestFailedPreferenceSaveRestoresSelectedControls(t *testing.T) {
 		wantChecked bool
 	}{
 		{"深色", false},
-		{"后台接收系统通知", true},
+		{"自动接受", false},
+		{"显示接收浮窗", true},
+		{"接收完成后自动打开文件夹", false},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			dir := t.TempDir()

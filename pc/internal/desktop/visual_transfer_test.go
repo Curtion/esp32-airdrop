@@ -50,7 +50,7 @@ func visualTransfer(t *testing.T, c *session.Controller, tt *windowTester, b *si
 		id = 0x80000001
 		begin := binary.LittleEndian.AppendUint16([]byte{2, 3, 4, 5, 6, 7}, 1)
 		begin = binary.LittleEndian.AppendUint64(begin, 0) // Unknown archive length.
-		emit(wire.RecvBegin, binary.LittleEndian.AppendUint64(begin, total))
+		beginReceive(t, b, c, id, binary.LittleEndian.AppendUint64(begin, total))
 		// Send the prefix of a stored DVZip block with one regular CPIO file.
 		header := fmt.Sprintf("07070700000100000110064400000000000000000100000000000000000%06o%011o%s\x00", len(name)+1, total, name)
 		data := make([]byte, total/2)
@@ -110,7 +110,7 @@ func TestTransferNumbersStayAlignedAtMinimumWidth(t *testing.T) {
 	begin := binary.LittleEndian.AppendUint16([]byte{2, 3, 4, 5, 6, 7}, 1)
 	const total = (1 << 20) - 1
 	begin = binary.LittleEndian.AppendUint64(begin, total)
-	emit(wire.RecvBegin, binary.LittleEndian.AppendUint64(begin, total))
+	beginReceive(t, bridge, c, id, binary.LittleEndian.AppendUint64(begin, total))
 
 	// Valid stored DVZip + CPIO prefix so streaming decode stays active while measuring alignment.
 	const fileName = "sample.bin"

@@ -70,7 +70,7 @@ def verify(bridge, ssh, sizes, output, *, caps=None, pause_consumer=False):
     cmd = shlex.join(["python3", "-", caps.name, *map(str, sizes)])
     source = Path(__file__).with_name("mac_native_send.py").read_bytes()
     started = finished = None
-    with Receiver(bridge, output, report=lambda line: print(line, flush=True)) as receiver:
+    with Receiver(bridge, output, report=lambda line: print(line, flush=True), auto_accept=True) as receiver:
         with tempfile.TemporaryFile() as log, subprocess.Popen(
                 [*ssh, cmd], stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT) as proc:
             try:

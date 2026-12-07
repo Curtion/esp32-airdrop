@@ -9,7 +9,7 @@ import ssl
 import zlib
 
 from mac_discover import connect
-from mac_receive_gate import member, wait_for_host
+from mac_receive_gate import ask_before_upload, member, wait_for_host
 
 
 def chunk(data):
@@ -18,7 +18,9 @@ def chunk(data):
 
 def verify(address, mode):
     scope = socket.if_nametoindex("awdl0")
-    archive = gzip.compress(member("fixture.txt", b"bridge receive fixture\n") +
+    contents = b"bridge receive fixture\n"
+    ask_before_upload(address, scope, {"fixture.txt": contents})
+    archive = gzip.compress(member("fixture.txt", contents) +
                             member("TRAILER!!!", mode=0), mtime=0)
     split = len(archive) // 2 if mode in ("omit-end-resume", "blocked") else len(archive)
     first = archive[:split]

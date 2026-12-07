@@ -166,6 +166,16 @@ Bytes field_value(Dictionary& dict, Bytes object, std::string_view key) {
     return result;
 }
 
+bool add_file_size(Bytes size, uint64_t& total) {
+    if (size.empty() || size.front() < 0x10 || size.front() > 0x13) return false;
+    const size_t width = size_t{1} << (size.front() & 15);
+    if (size.size() <= width) return false;
+    const auto value = integer(size.subspan(1, width));
+    if ((width == 8 && (value >> 63)) || value > UINT64_MAX - total) return false;
+    total += value;
+    return true;
+}
+
 }  // namespace
 
 bool read_string(Bytes plist, std::string_view key, std::span<char> out) {
@@ -178,23 +188,29 @@ bool read_string(Bytes plist, std::string_view key, std::span<char> out) {
 AskMetadata read_ask(Bytes plist) {
     Dictionary dict{};
     Bytes root, files;
-    if (plist.size() > max_ask_bytes || !open_dictionary(plist, dict, root, 8 * plist.size()) ||
-        !counted(field_value(dict, root, "Files"), 10, dict.ref_width, files)) return {};
+    AskMetadata meta{};
+    if (plist.size() > max_ask_bytes || !open_dictionary(plist, dict, root, 8 * plist.size())) return meta;
+    if (!decode_string(field_value(dict, root, "SenderComputerName"), meta.sender_name))
+        meta.sender_name[0] = 0;
+    if (!counted(field_value(dict, root, "Files"), 10, dict.ref_width, files)) return meta;
     const size_t count = files.size() / dict.ref_width;
-    if (count > UINT16_MAX) return {};
+    if (count > UINT16_MAX) return meta;
     uint64_t total = 0;
+    bool known_size = true;
     while (!files.empty()) {
         const auto id = integer(files.first(dict.ref_width));
+        const auto file = dict.object(id);
+        Bytes pairs;
+        if (!counted(file, 13, 2 * dict.ref_width, pairs)) return meta;
+        if (files.size() == count * dict.ref_width &&
+            !decode_string(field_value(dict, file, "FileName"), meta.primary_name))
+            meta.primary_name[0] = 0;
         files = files.subspan(dict.ref_width);
-        const auto size = field_value(dict, dict.object(id), "FileSize");
-        if (size.empty() || size.front() < 0x10 || size.front() > 0x13) return {};
-        const size_t width = size_t{1} << (size.front() & 15);
-        if (size.size() <= width) return {};
-        const auto value = integer(size.subspan(1, width));
-        if ((width == 8 && (value >> 63)) || value > UINT64_MAX - total) return {};
-        total += value;
+        if (known_size) known_size = add_file_size(field_value(dict, file, "FileSize"), total);
     }
-    return {static_cast<uint16_t>(count), total};
+    meta.expected_files = static_cast<uint16_t>(count);
+    meta.expected_size = known_size ? total : 0;
+    return meta;
 }
 
 }  // namespace bridge::bplist

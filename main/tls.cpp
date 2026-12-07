@@ -228,6 +228,16 @@ bool Connection::watch(const std::atomic_bool* cancel) {
     return set_timeout(15);
 }
 
+bool Connection::poll_open() {
+    // watch() has made the descriptor nonblocking. Process at most one read
+    // attempt, including encrypted close_notify, without consuming HTTP bytes.
+    set_timeout(15);
+    uint8_t unused{};
+    const int n = mbedtls_ssl_read(&ssl_, &unused, 0);
+    return n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE ||
+           (n == 0 && mbedtls_ssl_get_bytes_avail(&ssl_) != 0);
+}
+
 int Connection::read(std::span<uint8_t> buffer) {
     if (server_watch_) set_timeout(15);
     if (stopped()) return MBEDTLS_ERR_SSL_TIMEOUT;

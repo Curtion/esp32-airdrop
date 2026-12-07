@@ -41,7 +41,7 @@ func TestOnlyBridgeOpensAtWarnAndReportsHardware(t *testing.T) {
 				handshakes = append(handshakes, f.Payload)
 			}
 		}
-		if !reflect.DeepEqual(handshakes, [][]byte{{1, 0, 0, 0}, {1, 1, 2, 0}}) {
+		if !reflect.DeepEqual(handshakes, [][]byte{{2, 0, 0, 0}, {2, 1, 2, 0}}) {
 			t.Fatalf("handshake payloads = %v", handshakes)
 		}
 		s := c.Snapshot()
@@ -147,13 +147,13 @@ func TestOccupiedAndIncompatiblePortsHaveDistinctRecovery(t *testing.T) {
 			t.Fatalf("occupied port = %+v", s)
 		}
 		b.SetBusy(false)
-		b.SetVersion(2)
+		b.SetVersion(1)
 		c.Connect()
 		synctest.Wait()
 		if s := c.Snapshot(); s.Phase != session.Incompatible || s.Port != portA {
 			t.Fatalf("incompatible port = %+v", s)
 		}
-		b.SetVersion(1)
+		b.SetVersion(2)
 		time.Sleep(10 * time.Second)
 		if count(b, wire.Hello) != 1 {
 			t.Fatal("incompatible bridge was automatically reprobed")
@@ -207,7 +207,7 @@ func TestRebootSessionLossAndUnplugAutomaticallyReopen(t *testing.T) {
 		c, stop := runController(t, ports, dir)
 		defer stop()
 		for i, event := range []wire.Frame{
-			{Type: wire.Ready, Payload: []byte{1, 3}},
+			{Type: wire.Ready, Payload: []byte{2, 3}},
 			{Type: wire.CmdAck, ID: 7, Payload: []byte{4, 0}},
 		} {
 			if err := b.Emit(event); err != nil {
@@ -239,7 +239,7 @@ func TestCorruptSerialInputDoesNotInterruptSession(t *testing.T) {
 		b := ports.Add(portA, "实验桥接器")
 		c, stop := runController(t, ports, dir)
 		defer stop()
-		bad, err := wire.Encode(wire.Frame{Type: wire.Ready, Payload: []byte{1, 0}})
+		bad, err := wire.Encode(wire.Frame{Type: wire.Ready, Payload: []byte{2, 0}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -356,7 +356,7 @@ func TestBadUSBFramesLogHostWarningsDuringProbeOpenAndIdle(t *testing.T) {
 		b := ports.Add(portA, "桥接器")
 		c, stop := runController(t, noisyTransport{ports}, cfg)
 		defer stop()
-		broken, err := wire.Encode(wire.Frame{Type: wire.Ready, Payload: []byte{1, 0}})
+		broken, err := wire.Encode(wire.Frame{Type: wire.Ready, Payload: []byte{2, 0}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -373,6 +373,24 @@ func TestBadUSBFramesLogHostWarningsDuringProbeOpenAndIdle(t *testing.T) {
 			if entry.Level != wire.LevelWarn || entry.Module.String() != "USB" || !strings.Contains(entry.Text, portA.Name) {
 				t.Fatalf("host warning %+v", entry)
 			}
+		}
+	})
+}
+
+func TestProbeRecognizesLegacyBootBeforeHelloReply(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		ports := simulator.New()
+		b := ports.Add(portA, "旧桥接器")
+		b.SetSilent(true)
+		c, stop := runController(t, ports, dir)
+		defer stop()
+		if err := b.Emit(wire.Frame{Type: wire.Ready, Payload: []byte{1, 0}}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if s := c.Snapshot(); s.Phase != session.Incompatible || !strings.Contains(s.Message, "更新") {
+			t.Fatalf("legacy READY = %+v", s)
 		}
 	})
 }

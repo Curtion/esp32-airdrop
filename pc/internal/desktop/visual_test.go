@@ -29,7 +29,7 @@ func TestWindowVisualMatrix(t *testing.T) {
 	// Keep the process-wide raster worker pool outside each virtual clock.
 	previous := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(previous)
-	for _, state := range []string{"absent", "busy", "empty", "peers", "drag", "send", "receive", "settings", "diagnostics"} {
+	for _, state := range []string{"absent", "busy", "empty", "peers", "drag", "send", "receive", "authorization", "settings", "diagnostics"} {
 		t.Run(state, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) { captureWindowState(t, state) })
 		})
@@ -97,6 +97,9 @@ func captureWindowState(t *testing.T, state string) {
 		switch state {
 		case "send", "receive":
 			visualTransfer(t, c, tt, bridge, state == "send")
+		case "authorization":
+			emitAsk(t, bridge, 0x80000001, wire.ReceiveAsk{MAC: [6]byte{2, 3, 4, 5, 6, 7}, Sender: "书房 Mac mini", Name: "十二月设备测量记录与对照数据.pdf", FileCount: 2, Total: 1680000})
+			waitText(t, c, tt, "等待确认", "拒绝", "接受")
 		case "settings":
 			if err := tt.Click("设置"); err != nil {
 				t.Fatal(err)
@@ -185,6 +188,18 @@ func renderWindowState(t *testing.T, tt *windowTester, state, theme string, size
 	}
 	if want := image.Pt(int(float32(size.X)*scale), int(float32(size.Y)*scale)); bitmap.Bounds().Size() != want {
 		t.Fatalf("%s at %g×: got %v, want %v", state, scale, bitmap.Bounds().Size(), want)
+	}
+	if state == "authorization" || state == "settings" {
+		labels := []string{"拒绝", "接受"}
+		if state == "settings" {
+			labels = []string{"开机自启动", "选择目录", "手动接受", "自动接受", "显示接收浮窗", "接收完成后自动打开文件夹", "跟随系统", "浅色", "深色", "完成"}
+		}
+		for _, label := range labels {
+			b, ok := tt.Find(label)
+			if !ok || b.W <= 0 || b.H <= 0 || b.X < 0 || b.Y < 0 || b.X+b.W > float32(size.X) || b.Y+b.H > float32(size.Y) {
+				t.Fatalf("%s 在 %v 窗口中不可见：%v", label, size, b)
+			}
+		}
 	}
 	if state == "settings" {
 		if size.X == 360 {

@@ -5,7 +5,7 @@ import sys
 import time
 
 from .bridge_cli import describe
-from .bridge_protocol import Frame, MAGIC, Type, command_ack, decode_peers, encode
+from .bridge_protocol import Frame, MAGIC, PROTOCOL_VERSION, Type, command_ack, decode_peers, encode
 from .bridge_session import BridgeConnection, CommandError, TRUSTED_SERIAL, open_port
 
 
@@ -62,12 +62,12 @@ def verify(port, *, require_ready, ready_timeout, expected_mac):
     with BridgeConnection(port) as bridge:
         if require_ready:
             ready = wait_event(bridge, Type.READY, ready_timeout)
-            check(len(ready) == 2 and ready[0] == 1 and ready[1] > 0, f"invalid READY {ready.hex()}")
-            print(f"READY protocol=1 reset_reason={ready[1]}", flush=True)
+            check(len(ready) == 2 and ready[0] == PROTOCOL_VERSION and ready[1] > 0, f"invalid READY {ready.hex()}")
+            print(f"READY protocol={ready[0]} reset_reason={ready[1]}", flush=True)
 
         caps = bridge.probe()
         print(describe(caps), flush=True)
-        check(caps.max_payload == 4096 and caps.max_file_size == 1 << 30, "incorrect v1 limits")
+        check(caps.max_payload == 4096 and caps.max_file_size == 1 << 30, "incorrect v2 limits")
         check(caps.firmware and caps.name, "missing firmware version or display name")
         check(caps.mac != bytes(6) and not (caps.mac[0] & 1), "invalid AWDL MAC")
         if expected_mac:
@@ -78,7 +78,7 @@ def verify(port, *, require_ready, ready_timeout, expected_mac):
         bridge.goodbye()
         expect_no_session(bridge)
         check(not bridge.probe().active, "PROBE opened an inactive session")
-        reply = bridge.request(Type.HELLO, bytes([2, 0, 0, 0]))
+        reply = bridge.request(Type.HELLO, bytes([1, 0, 0, 0]))
         check(reply.type == Type.CMD_ACK and command_ack(reply.payload)[0] == 2,
               "expected CMD_ACK(UNSUPPORTED_VERSION)")
 

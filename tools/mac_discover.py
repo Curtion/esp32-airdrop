@@ -13,7 +13,7 @@ from contextlib import contextmanager
 @contextmanager
 def connect(address, scope, timeout=12):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    # v1 uses a build-local self-signed identity.
+    # The bridge uses a build-local self-signed identity.
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     context.minimum_version = ssl.TLSVersion.TLSv1_2

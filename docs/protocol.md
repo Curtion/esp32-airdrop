@@ -1,6 +1,6 @@
-# 上位机-桥接器通信协议规范（v1）
+# 上位机-桥接器通信协议规范（v2）
 
-本文档定义 **上位机** 与 ESP32-C5 **桥接器** 之间通过原生 USB Serial/JTAG 通信的 v1 二进制帧协议，作为后续固件与上位机实现的单一真源。
+本文档定义 **上位机** 与 ESP32-C5 **桥接器** 之间通过原生 USB Serial/JTAG 通信的 v2 二进制帧协议，作为后续固件与上位机实现的单一真源。
 
 所有领域术语均以仓库根目录 [GLOSSARY.md](../GLOSSARY.md) 为准；关键架构权衡见 [docs/adr/](adr/)。
 
@@ -33,8 +33,8 @@
 | ---: | ---: | --- | --- | --- |
 | 0 | 4 | `magic` | `u8[4]` | 固定魔数 `{0x00, 0x41, 0x44, 0xFF}`（`\x00AD\xff`） |
 | 4 | 1 | `type` | `u8` | 消息类型 ID（见第 4 节） |
-| 5 | 1 | `flags` | `u8` | 保留字段，v1 发送端必须置 `0` |
-| 6 | 2 | `length` | `u16` | 载荷字节数，`0 .. max_payload`（v1 默认 `max_payload = 4096`） |
+| 5 | 1 | `flags` | `u8` | 保留字段，v2 发送端必须置 `0` |
+| 6 | 2 | `length` | `u16` | 载荷字节数，`0 .. max_payload`（v2 默认 `max_payload = 4096`） |
 | 8 | 4 | `id` | `u32` | 关联编号或传输编号（见下方空间划分） |
 | 12 | 4 | `crc32` | `u32` | IEEE 802.3 CRC-32，覆盖 `header[0..12]` 拼接 `payload[0..length]` |
 | 16 | `length` | `payload` | `u8[]` | 消息载荷 |
@@ -107,7 +107,7 @@
 
 ---
 
-## 4. 消息类型总览（共 23 条）
+## 4. 消息类型总览（共 25 条）
 
 | Type | 名称 | 方向 | `header.id` | 说明 |
 | ---: | --- | --- | --- | --- |
@@ -128,6 +128,8 @@
 | `0x21` | `RECV_DATA` | 桥接器 → 上位机 | `transfer_id` | **归档**原始数据块 |
 | `0x23` | `RECV_END` | 桥接器 → 上位机 | `transfer_id` | HTTP 上传体结束，请求核验提交 |
 | `0x24` | `RECV_ACK` | 上位机 → 桥接器 | `transfer_id` | 接收提交或失败确认结果 |
+| `0x25` | `RECV_ASK` | 桥接器 → 上位机 | `transfer_id` | 挂起入站 `/Ask`，请求接收授权 |
+| `0x26` | `RECV_ASK_REPLY` | 上位机 → 桥接器 | `transfer_id` | 允许或拒绝此次接收 |
 | `0x30` | `SEND_START` | 上位机 → 桥接器 | `transfer_id` | 发起单文件**发送** |
 | `0x31` | `SEND_STATE` | 桥接器 → 上位机 | `transfer_id` | **发送**阶段变化与终态通知 |
 | `0x32` | `SEND_CREDIT` | 桥接器 → 上位机 | `transfer_id` | 累积可发送偏移窗口授权 |
@@ -144,28 +146,28 @@
 #### `0x01 READY`（桥接器 → 上位机，2 字节）
 | 偏移 | 字节 | 字段 | 类型 | 说明 |
 | ---: | ---: | --- | --- | --- |
-| 0 | 1 | `proto_ver` | `u8` | 协议版本号，当前固定 `1` |
+| 0 | 1 | `proto_ver` | `u8` | 协议版本号，当前固定 `2` |
 | 1 | 1 | `reset_reason` | `u8` | ESP-IDF `esp_reset_reason_t` 枚举值 |
 
 #### `0x02 HELLO`（上位机 → 桥接器，4 字节）
 | 偏移 | 字节 | 字段 | 类型 | 说明 |
 | ---: | ---: | --- | --- | --- |
-| 0 | 1 | `proto_ver` | `u8` | 请求协议版本，当前 `1` |
+| 0 | 1 | `proto_ver` | `u8` | 请求协议版本，当前 `2` |
 | 1 | 1 | `mode` | `u8` | `0 = PROBE`（只读探测），`1 = OPEN`（建立/接管**会话**） |
 | 2 | 1 | `log_level` | `u8` | `mode=OPEN` 时的初始 USB `LogLevel`（默认 `2=WARN`）；`PROBE` 时忽略 |
 | 3 | 1 | `reserved` | `u8` | 置 `0` |
 
-- 版本不匹配时回 `CMD_ACK(UNSUPPORTED_VERSION)`。
+- 版本不匹配时回 `CMD_ACK(UNSUPPORTED_VERSION)`。两端必须同时升级至 v2。上位机收到其他版本的 `READY`、`HELLO_ACK` 或不支持版本的应答时提示升级。
 - `mode=PROBE` 不改动当前**会话**、**传输**或日志级别。
 - `mode=OPEN` 重置任何残留旧会话（若有陈旧**传输**则中止清理），设定日志级别、开启**苹果设备**自动发现并重置保活计时器，回 `HELLO_ACK` 后立即推送一次最新 `PEER_LIST`。
 
 #### `0x03 HELLO_ACK`（桥接器 → 上位机，变长 `20 + fw_ver_len + name_len` 字节）
 | 偏移 | 字节 | 字段 | 类型 | 说明 |
 | ---: | ---: | --- | --- | --- |
-| 0 | 1 | `proto_ver` | `u8` | 协议版本号 `1` |
+| 0 | 1 | `proto_ver` | `u8` | 协议版本号 `2` |
 | 1 | 1 | `flags` | `u8` | `bit0 = session_active`（处理完本次 `HELLO` 后是否处于活动会话） |
-| 2 | 2 | `max_payload` | `u16` | 单帧载荷字节上限（C5 v1 为 `4096`） |
-| 4 | 8 | `max_file_size` | `u64` | 单笔**传输**大小上限（C5 v1 为 `1073741824`，即 1 GiB） |
+| 2 | 2 | `max_payload` | `u16` | 单帧载荷字节上限（C5 v2 为 `4096`） |
+| 4 | 8 | `max_file_size` | `u64` | 单笔**传输**大小上限（C5 v2 为 `1073741824`，即 1 GiB） |
 | 12 | 6 | `awdl_mac` | `u8[6]` | **桥接器**自身的 AWDL MAC |
 | 18 | 1 | `fw_ver_len` | `u8` | 固件版本字符串长度（`0..32`） |
 | 19 | `fw_ver_len` | `fw_ver_utf8` | `u8[]` | 固件版本号（如 `"0.1.0"`） |
@@ -254,17 +256,39 @@
 
 ---
 
-### 5.3 接收（`0x20 .. 0x24`）
+### 5.3 接收（`0x20 .. 0x26`）
+
+#### `0x25 RECV_ASK`（桥接器 → 上位机，18 至 353 字节）
+
+| 偏移 | 字段 | 类型 | 说明 |
+| ---: | --- | --- | --- |
+| 0 | `peer_mac` | `u8[6]` | 发送方 AWDL MAC，未知时全零 |
+| 6 | `expected_files` | `u16` | 预计文件数，未知为零 |
+| 8 | `expected_size` | `u64` | 预计原始文件总字节数，未知为零 |
+| 16 | `sender_len` | `u8` | `0..80` |
+| 17 | `sender_name` | `u8[sender_len]` | 根字典中的 `SenderComputerName` |
+| `17+sender_len` | `primary_len` | `u8` | `0..255` |
+| `18+sender_len` | `primary_name` | `u8[primary_len]` | `Files[0].FileName` |
+
+桥接器在活动会话中为入站 `/Ask` 占用唯一传输槽，分配 `0x80000001..0xFFFFFFFF` 内的编号并挂起 HTTP 响应。桥接器在 64 KiB 的 PSRAM 缓冲和有界解析预算内尽力读取元数据。缺失或无法解析的名称用空字符串，超长名称按整 UTF-8 码点截断，跳过 `FileIcon`。即使元数据为空，仍须通过授权。
+
+#### `0x26 RECV_ASK_REPLY`（上位机 → 桥接器，1 字节）
+
+`decision` 为 `u8`，`0 = REJECT`，`1 = ACCEPT`。上位机回送同一 `header.id`。手动或自动接受策略由上位机持有。
+
+- 允许后，桥接器向苹果设备返回包含身份 plist 的 HTTP 200，保留同一会话代际、同一来源 IPv6 地址的 30 秒预约。匹配的 `/Upload` 复用原编号进入 `RECV_BEGIN`。预约到期释放槽位并发送 `TRANSFER_ABORT(TIMEOUT)`。
+- 拒绝后，桥接器返回 HTTP 401 并关闭连接。等待 60 秒超时同样返回 401，并向上位机发送 `TRANSFER_ABORT(TIMEOUT)`。等待期间发送方断连则发送 `TRANSFER_ABORT(ABORTED)`。上述路径均释放槽位。
+- 等待期间独立心跳照常处理，并发的 `/Ask`、`/Upload` 返回 HTTP 503，`SEND_START`、`REFRESH_PEERS` 返回 `BUSY`。未取得匹配预约的 `/Upload` 返回 HTTP 503 并关闭连接。
 
 #### `0x20 RECV_BEGIN`（桥接器 → 上位机，24 字节）
 | 偏移 | 字节 | 字段 | 类型 | 说明 |
 | ---: | ---: | --- | --- | --- |
 | 0 | 6 | `peer_mac` | `u8[6]` | 发送方**苹果设备** MAC（由 TCP IPv6 EUI-64 还原；未知置全 0） |
-| 6 | 2 | `expected_files` | `u16` | 从 `/Ask` 的 `Files` 提取的预计文件个数（未知或未经过 `/Ask` 时为 `0`） |
+| 6 | 2 | `expected_files` | `u16` | 从 `/Ask` 的 `Files` 提取的预计文件个数（未知时为 `0`） |
 | 8 | 8 | `content_length` | `u64` | HTTP `Content-Length`；chunked 传输未知总长时为 `0` |
 | 16 | 8 | `expected_size` | `u64` | 从 `/Ask` 的 `Files[].FileSize` 求和得到的预计原始文件总字节数（未知为 `0`） |
 
-- `/Ask` 解析为尽力提取：**桥接器**在 PSRAM 中临时缓冲有界大小的 `/Ask` 请求体并按 `bplist00` 偏移表只读提取文件数与总大小；若超出缓冲上限、格式异常或未提供，直接将 `expected_files` 与 `expected_size` 置 `0`，绝不阻塞或拒绝**接收**。
+- 上位机以会话代际与 `transfer_id` 关联先前获准的请求，在进度显示中沿用其发送方与首个文件名。
 - 当 `content_length == 0` 且 `expected_size > 0` 时，**上位机**可用 `expected_size` 展示参考总大小与进度（注意其为原始文件总长，与压缩后的**归档**流字节数可能存在压缩率差异，提交前进度应封顶至 99%）。
 
 #### `0x21 RECV_DATA`（桥接器 → 上位机，`1..max_payload` 字节）
@@ -281,7 +305,7 @@
 #### `0x24 RECV_ACK`（上位机 → 桥接器，8 字节）
 | 偏移 | 字节 | 字段 | 类型 | 说明 |
 | ---: | ---: | --- | --- | --- |
-| 0 | 1 | `flags` | `u8` | 保留字段，v1 必须置 `0` |
+| 0 | 1 | `flags` | `u8` | 保留字段，v2 必须置 `0` |
 | 1 | 1 | `status` | `u8` | `OK` / `CRC_ERROR` / `STORAGE_ERROR` 等 |
 | 2 | 2 | `file_count` | `u16` | 已发布的文件个数（失败时为 `0`） |
 | 4 | 4 | `crc32` | `u32` | 回显本次核验的**归档** CRC-32 |
@@ -356,7 +380,7 @@ sequenceDiagram
     participant B as 桥接器 (ESP32-C5)
 
     Note over B: 上电启动完成
-    B-->>H: READY(proto=1, reset_reason)
+    B-->>H: READY(proto=2, reset_reason)
 
     Note over H: 多串口并行探测 (VID 303A)
     H->>B: HELLO(id=1, PROBE)
@@ -385,8 +409,19 @@ sequenceDiagram
     participant H as 上位机
 
     A->>B: POST /Ask (TLS)
-    Note over B: 有活动会话且空闲则自动 200 OK；无会话或传输忙则 503
-    B-->>A: HTTP 200 OK
+    Note over B: 活动会话占用空闲传输槽，无会话或槽忙返回 503
+    B->>H: RECV_ASK(id=0x80000001, 来源、文件数、大小、发送方和主文件名)
+    Note over B,H: 等待授权期间独立 PING / PONG 保持畅通
+    break 拒绝或 60 秒超时
+        Note over B,H: 手动拒绝发 RECV_ASK_REPLY(REJECT)，超时由桥接器发 TRANSFER_ABORT(TIMEOUT)
+        B-->>A: HTTP 401，关闭连接，释放槽位
+    end
+    break 发送方在等待中断连
+        B-->>H: TRANSFER_ABORT(ABORTED)，释放槽位
+    end
+    H-->>B: RECV_ASK_REPLY(id=0x80000001, ACCEPT)
+    B-->>A: HTTP 200 OK (身份 plist)
+    Note over A,B: 同一来源须在 30 秒内开始上传
     A->>B: POST /Upload (dvzip/gzip + CPIO 流)
     B->>H: RECV_BEGIN(id=0x80000001, peer_mac, expected_files, content_length, expected_size)
 
@@ -454,6 +489,8 @@ sequenceDiagram
 | **上位机** `PING` 周期 | `5 s` | 必须由独立线程/协程执行，不得被解压或磁盘 IO 阻塞 |
 | **桥接器** 会话失活超时 | `15 s` | 连续 15 秒未收到任何合法帧，自动关闭会话并中止活动传输 |
 | **上位机** 链路失活超时 | `15 s` | 连续 15 秒未收到任何合法帧或 `PONG`，判定桥接器断开 |
+| **桥接器** 等待入站授权决策 | `60 s` | 超时拒绝，释放传输槽并通知上位机 |
+| **桥接器** 等待已授权的上传 | `30 s` | 接受后仅允许同来源和同会话的上传 |
 | **桥接器** 等待 `RECV_ACK` 总上限 | `120 s` | 受 15 秒心跳保活约束：上位机存活解压大文件可等至 120 秒，崩溃则在 15 秒内中止 |
 | **桥接器** 发送 `/Ask` 等待接受上限 | `90 s` | 等待期间上位机可随时发 `TRANSFER_ABORT` 取消 |
 | **桥接器** 等待 `SEND_DATA` 停滞超时 | `15 s` | 有未消费信用额度却连续 15 秒无新数据到达则中止 |

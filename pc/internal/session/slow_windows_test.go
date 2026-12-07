@@ -90,6 +90,11 @@ func TestSlowArchivePublicationKeepsHeartbeatAndAcceptsCancellation(t *testing.T
 			t.Fatal(err)
 		}
 	}
+	emit(wire.RecvAsk, make([]byte, 18))
+	waitForSlowTransfer(t, "receive authorization", func() bool { return c.Snapshot().PendingReceive != nil })
+	ask := c.Snapshot().PendingReceive
+	c.AcceptReceive(ask.Generation, ask.ID)
+	waitForSlowTransfer(t, "authorized reservation", func() bool { return c.Snapshot().ReservedReceive != nil })
 	emit(wire.RecvBegin, make([]byte, 24))
 	for chunk := range slices.Chunk(data, wire.MaxPayload) {
 		emit(wire.RecvData, chunk)

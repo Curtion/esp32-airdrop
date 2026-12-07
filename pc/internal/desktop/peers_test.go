@@ -284,9 +284,7 @@ func TestManualRefreshHighlightsUpdatedRowBorderAndAllowsEmptyNameRefresh(t *tes
 	waitText(t, c, tt, renamed)
 	var begin [24]byte
 	copy(begin[:6], []byte{2, 3, 4, 5, 6, 7})
-	if err := b.Emit(wire.Frame{Type: wire.RecvBegin, ID: 0x80000001, Payload: begin[:]}); err != nil {
-		t.Fatal(err)
-	}
+	beginReceive(t, b, c, 0x80000001, begin[:])
 	waitText(t, c, tt, "正在接收")
 	row, ok = tt.Find("向 书房 MacBook 发文件")
 	if !ok {

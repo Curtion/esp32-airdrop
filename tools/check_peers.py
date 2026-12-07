@@ -167,11 +167,14 @@ def main():
     parser.add_argument("--host-key-alias")
     parser.add_argument("--expect-cached", action="store_true",
                         help="after a bridge reboot, require an NVS hit before name lookup")
+    parser.add_argument("--rounds", type=int, default=1, help="number of forced name lookups (default: 1)")
     args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("--rounds must be at least 1")
     try:
         mac, name = mac_identity(args.mac, args.host_key_alias)
         with BridgeConnection(open_port(args.port)) as bridge:
-            verify(bridge, ssh_to_mac(args.mac, args.host_key_alias), mac, name, args.expect_cached, 3)
+            verify(bridge, ssh_to_mac(args.mac, args.host_key_alias), mac, name, args.expect_cached, args.rounds)
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"FAIL {exc}", file=sys.stderr)

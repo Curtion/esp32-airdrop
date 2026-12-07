@@ -16,6 +16,7 @@ enum class Type : uint8_t {
     ping = 0x05, pong = 0x06, cmd_ack = 0x07, set_log_level = 0x08,
     log = 0x09, get_stats = 0x0a, stats = 0x0b, refresh_peers = 0x10, peer_list = 0x11,
     recv_begin = 0x20, recv_data = 0x21, recv_end = 0x23, recv_ack = 0x24,
+    recv_ask = 0x25, recv_ask_reply = 0x26,
     send_start = 0x30, send_state = 0x31, send_credit = 0x32, send_data = 0x33, send_end = 0x34,
     transfer_abort = 0x40,
 };

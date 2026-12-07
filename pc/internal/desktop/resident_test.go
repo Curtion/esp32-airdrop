@@ -8,7 +8,7 @@ import (
 	"hash/crc32"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
@@ -22,8 +22,10 @@ import (
 type residentShell struct {
 	loginErr error
 	fileShell
-	notifications                              []string
-	click                                      func()
+	reveals                                    []string
+	overlay                                    *desktop.ReceiveOverlay
+	overlayVisible                             bool
+	overlayVisits                              []bool
 	loginLaunch, login, visible, focused, quit bool
 	tray                                       desktop.TrayState
 }
@@ -37,9 +39,17 @@ func (s *residentShell) SetOpenAtLogin(v bool) error {
 	s.login = v
 	return nil
 }
-func (s *residentShell) ShowMain()                        { s.visible, s.focused = true, true }
-func (s *residentShell) HideMain()                        { s.visible, s.focused = false, false }
-func (s *residentShell) Foreground() bool                 { return s.focused }
+func (s *residentShell) ShowMain() { s.visible, s.focused = true, true }
+func (s *residentShell) HideMain() { s.visible, s.focused = false, false }
+func (s *residentShell) ShowReceiveOverlay(panel *desktop.ReceiveOverlay) {
+	s.overlay, s.overlayVisible = panel, true
+	s.overlayVisits = append(s.overlayVisits, true)
+}
+func (s *residentShell) HideReceiveOverlay() {
+	s.overlayVisible = false
+	s.overlayVisits = append(s.overlayVisits, false)
+}
+func (s *residentShell) RevealPath(path string)           { s.reveals = append(s.reveals, path) }
 func (s *residentShell) SyncTray(state desktop.TrayState) { s.tray = state }
 func (s *residentShell) Quit()                            { s.quit = true }
 
@@ -81,9 +91,7 @@ func TestLoginLaunchKeepsSessionHiddenAndTrayQuitWaitsForConfirmedAbort(t *testi
 	}
 	resident.ToggleConnection()
 	waitText(t, c, tt, "已同步")
-	if err := b.Emit(wire.Frame{Type: wire.RecvBegin, ID: 0x80000001, Payload: make([]byte, 24)}); err != nil {
-		t.Fatal(err)
-	}
+	beginReceive(t, b, c, 0x80000001, make([]byte, 24))
 	waitText(t, c, tt, "正在接收")
 	resident.RequestQuit()
 	tt.syncFrame()
@@ -122,15 +130,7 @@ func TestLoginLaunchKeepsSessionHiddenAndTrayQuitWaitsForConfirmedAbort(t *testi
 	h.Close()
 }
 
-func (s *residentShell) Notify(title, body string, click func()) error {
-	s.notifications = append(s.notifications, title+" "+body)
-	if click != nil {
-		s.click = click
-	}
-	return nil
-}
-
-func TestHiddenReceivesNotifyEveryOutcomeAndOpenThePublishedFile(t *testing.T) {
+func TestSuccessfulReceivesRevealFirstPublishedFileOncePerOutcome(t *testing.T) {
 	ports := simulator.New()
 	b := ports.Add(serial.Port{Name: "COM7", Serial: "A"}, "书房桥接器")
 	c := session.New(ports, t.TempDir())
@@ -172,53 +172,53 @@ func TestHiddenReceivesNotifyEveryOutcomeAndOpenThePublishedFile(t *testing.T) {
 	begin := make([]byte, 24)
 	copy(begin, []byte{1, 2, 3, 4, 5, 6})
 	const id = 0x80000001
-	emit(wire.RecvBegin, id, begin)
 	var cpio []byte
 	for _, name := range []string{"照片.txt", "记录.txt", "TRAILER!!!"} {
 		header := fmt.Sprintf("07070700000100000110064400000000000000000100000000000000000%06o00000000000", len(name)+1)
 		cpio = append(cpio, header+name+"\x00"...)
 	}
 	data := append(binary.BigEndian.AppendUint32(nil, 0x80000000|uint32(len(cpio))), cpio...)
-	emit(wire.RecvData, id, data)
 	end := binary.LittleEndian.AppendUint64(nil, uint64(len(data)))
-	emit(wire.RecvEnd, id, binary.LittleEndian.AppendUint32(end, crc32.ChecksumIEEE(data)))
-	waitOutcome(id)
+	publish := func(id uint32) {
+		t.Helper()
+		beginReceive(t, b, c, id, begin)
+		emit(wire.RecvData, id, data)
+		emit(wire.RecvEnd, id, binary.LittleEndian.AppendUint32(end, crc32.ChecksumIEEE(data)))
+		waitOutcome(id)
+	}
 	abort := func(id uint32) {
-		emit(wire.RecvBegin, id, begin)
+		beginReceive(t, b, c, id, begin)
 		emit(wire.TransferAbort, id, []byte{wire.StatusTimeout})
 		waitOutcome(id)
 	}
-	abort(id + 1)
+	// Several completions can precede a single native window update.
+	publish(id)
+	c.SetAutoOpenFolder(true)
+	waitSnapshot(t, c, func(s session.Snapshot) bool { return s.AutoOpenFolder })
+	publish(id + 1)
+	first := c.Snapshot().LastOutcome.Paths[0]
+	abort(id + 2)
+	publish(id + 3)
+	second := c.Snapshot().LastOutcome.Paths[0]
+	c.SetAutoOpenFolder(false)
+	waitSnapshot(t, c, func(s session.Snapshot) bool { return !s.AutoOpenFolder })
 	resident.Sync()
-	if len(shell.notifications) != 2 || !strings.Contains(shell.notifications[0], "Mac mini") || !strings.Contains(shell.notifications[0], "照片.txt 等 2 个文件") || !strings.Contains(shell.notifications[1], "超时") {
-		t.Fatalf("接收通知 %v", shell.notifications)
+	resident.Sync()
+	if first == second || !slices.Equal(shell.reveals, []string{first, second}) {
+		t.Fatalf("自动定位 %v，应为 %q 与 %q", shell.reveals, first, second)
 	}
-	if shell.click == nil {
-		t.Fatal("成功通知缺少文件操作")
-	}
-	shell.click()
-	if shell.opened != filepath.Join(dir, "照片.txt") {
-		t.Fatal(shell.opened)
-	}
-	if _, err := os.Stat(shell.opened); err != nil {
-		t.Fatal(err)
+	for _, path := range shell.reveals {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
 	}
 	resident.Show()
-	abort(id + 2)
+	c.SetAutoOpenFolder(true)
+	waitSnapshot(t, c, func(s session.Snapshot) bool { return s.AutoOpenFolder })
+	publish(id + 4)
 	resident.Sync()
-	if len(shell.notifications) != 2 {
-		t.Fatal("前台收到多余通知")
-	}
-	resident.CloseRequested()
-	c.SetReceiveNotifications(false)
-	deadline := time.Now().Add(time.Second)
-	for c.Snapshot().ReceiveNotifications && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	abort(id + 3)
-	resident.Sync()
-	if len(shell.notifications) != 2 {
-		t.Fatal("通知已关闭，仍收到通知")
+	if len(shell.reveals) != 3 || shell.reveals[2] != c.Snapshot().LastOutcome.Paths[0] {
+		t.Fatal("前台接收未自动定位", shell.reveals)
 	}
 }
 
@@ -245,8 +245,8 @@ func TestQuitConfirmationDoesNotAbortAReplacementReceiveWithTheSameWireID(t *tes
 	}
 	begin := make([]byte, 24)
 	begin[6] = 1
-	emit(wire.RecvBegin, begin)
-	waitText(t, c, tt, "预计 1 个文件")
+	beginReceive(t, b, c, id, begin)
+	waitText(t, c, tt, "未知文件")
 	if err := tt.Click("设置"); err != nil {
 		t.Fatal(err)
 	}
@@ -257,8 +257,8 @@ func TestQuitConfirmationDoesNotAbortAReplacementReceiveWithTheSameWireID(t *tes
 	}
 	emit(wire.TransferAbort, []byte{wire.StatusTimeout})
 	begin[6] = 2
-	emit(wire.RecvBegin, begin)
-	waitText(t, c, tt, "预计 2 个文件")
+	beginReceive(t, b, c, id, begin)
+	waitText(t, c, tt, "未知文件 等 2 个文件")
 	if err := tt.Click("中止并退出"); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestQuitConfirmationDoesNotAbortAReplacementReceiveWithTheSameWireID(t *tes
 	if err := tt.Click("继续传输"); err != nil {
 		t.Fatal(err)
 	}
-	waitText(t, c, tt, "预计 2 个文件", "正在接收")
+	waitText(t, c, tt, "未知文件 等 2 个文件", "正在接收")
 }
 
 func TestTrayQuitAbortsSendingBeforeGoodbye(t *testing.T) {

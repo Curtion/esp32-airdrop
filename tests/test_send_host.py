@@ -304,7 +304,7 @@ class SendSessionTests(unittest.TestCase):
                     elif loss == "goodbye":
                         bridge.goodbye()
                     else:
-                        port.responses.put(encode(Frame(1, 0, b"\x01\x00")))
+                        port.responses.put(encode(Frame(1, 0, b"\x02\x00")))
                         bridge.ping(42)
                     while sender.transfer_id is not None:
                         sender.handle(bridge.next_event(.5))

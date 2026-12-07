@@ -37,22 +37,27 @@ type Bridge struct {
 }
 
 type Snapshot struct {
-	QuitRejections       uint64
-	QuitReady            bool
-	Theme                string
-	ReceiveNotifications bool
-	PreferenceError      string
-	SaveDir              string
-	Active               *Transfer
-	LastOutcome          *Outcome
-	Phase                Phase
-	Bridges              []Bridge
-	Port                 serial.Port
-	Info                 wire.Capabilities
-	Stats                wire.Statistics
-	HasStats             bool
-	CRCErrors            uint64
-	Message              string
+	QuitRejections     uint64
+	QuitReady          bool
+	Theme              string
+	ReceiveMode        string
+	ShowReceiveOverlay bool
+	AutoOpenFolder     bool
+	PendingReceive     *ReceiveRequest
+	ReservedReceive    *ReceiveRequest
+	ReceiveGeneration  uint64 // Latest ASK, including requests that ended before BEGIN.
+	PreferenceError    string
+	SaveDir            string
+	Active             *Transfer
+	LastOutcome        *Outcome
+	Phase              Phase
+	Bridges            []Bridge
+	Port               serial.Port
+	Info               wire.Capabilities
+	Stats              wire.Statistics
+	HasStats           bool
+	CRCErrors          uint64
+	Message            string
 
 	LogLevel          wire.LogLevel
 	LevelPending      bool
@@ -66,6 +71,10 @@ type Snapshot struct {
 	HighlightedMACs  [][6]byte
 	RefreshError     string
 	RefreshErrorSeq  uint64
+}
+
+func (s Snapshot) TransferBusy() bool {
+	return s.Active != nil || s.PendingReceive != nil || s.ReservedReceive != nil
 }
 
 func (s Snapshot) RefreshingPeers() bool { return s.PeerRefresh != PeerRefreshIdle }
@@ -111,8 +120,20 @@ func (c *Controller) RefreshPeers(forceNames bool) {
 func (c *Controller) Snapshot() Snapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.snapshotLocked()
+}
+
+func (c *Controller) snapshotLocked() Snapshot {
 	s := c.state
 	s.Active = cloneTransfer(s.Active)
+	if s.PendingReceive != nil {
+		request := *s.PendingReceive
+		s.PendingReceive = &request
+	}
+	if s.ReservedReceive != nil {
+		request := *s.ReservedReceive
+		s.ReservedReceive = &request
+	}
 	if s.LastOutcome != nil {
 		out := *s.LastOutcome
 		out.Paths = slices.Clone(out.Paths)
@@ -130,6 +151,11 @@ func (c *Controller) Changes() <-chan struct{} { return c.changes }
 
 func (c *Controller) publish(s Snapshot) {
 	c.mu.Lock()
+	// Commit the receive event with its terminal snapshot. A UI update can
+	// never drain this result while still seeing the transfer in progress.
+	if out := s.LastOutcome; out != nil && out != c.state.LastOutcome && out.Direction == Receiving && c.receiveEvents != nil {
+		c.receiveEvents.pending = append(c.receiveEvents.pending, *out)
+	}
 	s.Active = cloneTransfer(s.Active)
 	c.state = s
 	c.mu.Unlock()
@@ -152,7 +178,10 @@ type command struct {
 	action                Phase
 	cancelID, confirmedID uint32
 	theme                 string
-	notify                *bool
+	receiveMode           string
+	overlay, autoOpen     *bool
+	askID                 uint32
+	accept                bool
 	saveDir               string
 	port                  serial.Port
 }
@@ -168,7 +197,21 @@ func (c *Controller) SetTheme(theme string) {
 		c.commands <- command{theme: theme}
 	}
 }
-func (c *Controller) SetReceiveNotifications(enabled bool) { c.commands <- command{notify: &enabled} }
+func (c *Controller) SetReceiveMode(mode string) {
+	if mode == "manual" || mode == "auto" {
+		c.commands <- command{receiveMode: mode}
+	}
+}
+func (c *Controller) SetShowReceiveOverlay(enabled bool) { c.commands <- command{overlay: &enabled} }
+func (c *Controller) SetAutoOpenFolder(enabled bool)     { c.commands <- command{autoOpen: &enabled} }
+
+func (c *Controller) AcceptReceive(generation uint64, id uint32) {
+	c.commands <- command{askID: id, generation: generation, accept: true}
+}
+
+func (c *Controller) RejectReceive(generation uint64, id uint32) {
+	c.commands <- command{askID: id, generation: generation}
+}
 
 // CloseSession releases the port only if the current transfer is the one the
 // user confirmed. For a quit, the event loop stops accepting new transfers.

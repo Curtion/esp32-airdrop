@@ -55,7 +55,7 @@ def main():
     parser.add_argument("--port")
     parser.add_argument("--mac", required=True)
     parser.add_argument("--host-key-alias")
-    parser.add_argument("--rounds", type=int, default=2)
+    parser.add_argument("--rounds", type=int, default=1, help="receive and send once per round (default: 1)")
     parser.add_argument("--size", type=int, default=(10 << 20) + 13, help="random source bytes per direction")
     args = parser.parse_args()
     if not (1 <= args.rounds <= 20 and 1 <= args.size <= 128 << 20):

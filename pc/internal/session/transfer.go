@@ -48,10 +48,12 @@ func (s TransferStatus) Label() string {
 
 type Outcome struct {
 	Transfer
-	Status    TransferStatus
-	Detail    string
-	Paths     []string
-	Completed time.Time
+	Status             TransferStatus
+	Detail             string
+	Paths              []string
+	Completed          time.Time
+	AutoOpenFolder     bool
+	ShowReceiveOverlay bool
 }
 
 func cloneTransfer(a *Transfer) *Transfer {
@@ -62,21 +64,21 @@ func cloneTransfer(a *Transfer) *Transfer {
 	return &v
 }
 
-// Receive notifications are discrete events. Changes can coalesce many state
+// Receive outcomes are discrete events. Changes can coalesce many state
 // updates before the window thread runs, including several completed receives.
 type receiveEvents struct{ pending []Outcome }
 
-func (c *Controller) WatchReceives() func() []Outcome {
+func (c *Controller) WatchReceives() func() (Snapshot, []Outcome) {
 	events := &receiveEvents{}
 	c.mu.Lock()
 	c.receiveEvents = events
 	c.mu.Unlock()
-	return func() []Outcome {
+	return func() (Snapshot, []Outcome) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		results := events.pending
 		events.pending = nil
-		return results
+		return c.snapshotLocked(), results
 	}
 }
 
@@ -84,15 +86,9 @@ func (r *runtime) finishTransfer(status TransferStatus, detail string, paths []s
 	if r.s.Active == nil {
 		return
 	}
-	out := &Outcome{Transfer: *r.s.Active, Status: status, Detail: detail, Paths: slices.Clone(paths), Completed: time.Now()}
+	out := &Outcome{Transfer: *r.s.Active, Status: status, Detail: detail, Paths: slices.Clone(paths), Completed: time.Now(),
+		AutoOpenFolder: r.preferences.AutoOpenFolder, ShowReceiveOverlay: r.preferences.ShowReceiveOverlay}
 	r.recordOutcome(out)
-	if out.Direction == Receiving && r.preferences.ReceiveNotifications {
-		r.mu.Lock()
-		if events := r.receiveEvents; events != nil {
-			events.pending = append(events.pending, *out)
-		}
-		r.mu.Unlock()
-	}
 	r.s.LastOutcome = out
 	r.s.Active = nil
 	r.publish(r.s)

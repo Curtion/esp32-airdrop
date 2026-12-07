@@ -1,5 +1,6 @@
 #include "awdl_schedule.hpp"
 #include "bplist.hpp"
+#include "receive_protocol.hpp"
 #include "peer_directory.hpp"
 #include "send_wire.hpp"
 #include "frame.hpp"
@@ -11,7 +12,7 @@
 #include <vector>
 
 namespace {
-void test_v1_single_byte_resynchronization() {
+void test_v2_single_byte_resynchronization() {
     using namespace bridge;
     constexpr std::array<uint8_t, 20> ping{
         0,0x41,0x44,0xff,5,0,4,0,0x44,0x33,0x22,0x11,0x3e,0x55,0xcb,0xce,0,0xab,0xcd,0xff};
@@ -42,7 +43,7 @@ void test_v1_single_byte_resynchronization() {
     TEST_ASSERT_EQUAL_UINT(1, received);
 }
 
-void test_v1_payload_limit() {
+void test_v2_payload_limit() {
     using namespace bridge;
     std::vector<uint8_t> bytes(max_frame), payload(max_payload + 1, 0x55);
     TEST_ASSERT_EQUAL_UINT(0, encode_frame({Type::ping, 1, payload}, bytes));
@@ -163,9 +164,9 @@ constexpr std::array<uint8_t, 71> ask_one{
     8,11,17,19,22,31,
     0,0,0,0,0,0,1,1, 0,0,0,0,0,0,0,6, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,33};
 
-void assert_unknown(std::span<const uint8_t> ask) {
+void assert_unknown(std::span<const uint8_t> ask, uint16_t count = 0) {
     const auto meta = bridge::bplist::read_ask(ask);
-    TEST_ASSERT_EQUAL_UINT16(0, meta.expected_files);
+    TEST_ASSERT_EQUAL_UINT16(count, meta.expected_files);
     TEST_ASSERT_EQUAL_UINT64(0, meta.expected_size);
 }
 
@@ -185,7 +186,7 @@ void test_ask_object_offsets_and_references() {
         {45, 0}, {46, 9}, {54, 7}, {62, 6}, {70, 0xff}}) {
         auto bad = ask_one;
         bad[index] = value;
-        assert_unknown(bad);
+        assert_unknown(bad, index == 21 || index == 31 ? 1 : 0);
     }
 }
 
@@ -213,10 +214,10 @@ void test_ask_file_size_overflow() {
     TEST_ASSERT_EQUAL_UINT16(3, maximum.expected_files);
     TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, maximum.expected_size);
     files[49] = 2;  // INT64_MAX + INT64_MAX + 2
-    assert_unknown(files);
+    assert_unknown(files, 3);
     files[49] = 1;
     files[34] = 0x80;  // signed 8-byte FileSize must be nonnegative
-    assert_unknown(files);
+    assert_unknown(files, 3);
 }
 
 std::vector<uint8_t> start_payload(std::string_view name) {
@@ -254,6 +255,9 @@ void test_ask_utf16be_filename() {
     };
     const size_t size = encode(out);
     TEST_ASSERT_GREATER_THAN_UINT(40, size);
+    const auto meta = bridge::bplist::read_ask(std::span(out).first(size));
+    TEST_ASSERT_EQUAL_STRING("Sender", meta.sender_name.data());
+    TEST_ASSERT_EQUAL_STRING("雪🐕", meta.primary_name.data());
     TEST_ASSERT_EQUAL_MEMORY("bplist00", out.data(), 8);
     // U+96EA followed by the U+1F415 surrogate pair; three BE16 code units.
     constexpr uint8_t filename[]{0x63,0x96,0xea,0xd8,0x3d,0xdc,0x15};
@@ -262,6 +266,22 @@ void test_ask_utf16be_filename() {
     TEST_ASSERT_TRUE(std::search(out.begin(), end, std::begin(filename), std::end(filename)) != end);
     TEST_ASSERT_TRUE(std::search(out.begin(), end, std::begin(path), std::end(path)) != end);
     TEST_ASSERT_EQUAL_UINT(0, encode(std::span(out).first(size - 1)));
+}
+
+void test_receive_authorization_wire() {
+    using namespace bridge;
+    const bplist::AskMetadata meta{2, 513, {'M'}, {'x'}};
+    std::array<uint8_t, max_receive_ask> payload;
+    const auto size = receive_ask({}, meta, payload);
+    constexpr uint8_t expected[]{0,0,0,0,0,0,2,0,1,2,0,0,0,0,0,0,1,'M',1,'x'};
+    TEST_ASSERT_EQUAL_UINT(sizeof(expected), size);
+    TEST_ASSERT_EQUAL_MEMORY(expected, payload.data(), size);
+    TEST_ASSERT_EQUAL_HEX8(0x25, static_cast<uint8_t>(Type::recv_ask));
+    TEST_ASSERT_EQUAL_HEX8(0x26, static_cast<uint8_t>(Type::recv_ask_reply));
+    const uint8_t accept[]{1}, reject[]{0}, invalid[]{2};
+    TEST_ASSERT_TRUE(ask_decision(accept) == true);
+    TEST_ASSERT_TRUE(ask_decision(reject) == false);
+    TEST_ASSERT_FALSE(ask_decision(invalid).has_value());
 }
 
 void test_odc_header_filename_and_padding() {
@@ -357,8 +377,8 @@ void test_awdl_channel_switch_window() {
 }  // namespace
 
 void run_protocol_tests() {
-    RUN_TEST(test_v1_single_byte_resynchronization);
-    RUN_TEST(test_v1_payload_limit);
+    RUN_TEST(test_v2_single_byte_resynchronization);
+    RUN_TEST(test_v2_payload_limit);
     RUN_TEST(test_owl_election_order_and_loop_rejection);
     RUN_TEST(test_awdl_channel_switch_window);
     RUN_TEST(test_mdns_compression_boundaries);
@@ -368,6 +388,7 @@ void run_protocol_tests() {
     RUN_TEST(test_ask_file_size_overflow);
     RUN_TEST(test_send_utf8_filename_bounds);
     RUN_TEST(test_ask_utf16be_filename);
+    RUN_TEST(test_receive_authorization_wire);
     RUN_TEST(test_odc_header_filename_and_padding);
     RUN_TEST(test_dvzip_stored_block_limits);
 }

@@ -32,6 +32,7 @@ type receiveJob struct {
 	dir          string
 	length       uint64
 	expectedSize uint64
+	resolvePeer  bool
 	queued       []wire.Frame // owned by the session event loop
 	frames       chan wire.Frame
 	events       chan<- receiveReply
@@ -59,31 +60,43 @@ func (r *runtime) beginReceive(f wire.Frame) {
 		}
 		return
 	}
-	if len(f.Payload) != 24 {
+	ask := r.s.ReservedReceive
+	if ask == nil || ask.ID != f.ID {
+		if r.ownsAuthorization(f.ID) {
+			r.clearAuthorization()
+			r.publish(r.s)
+		}
+		r.abortID(f.ID, wire.StatusInvalidArg)
+		return
+	}
+	r.clearAuthorization()
+	if len(f.Payload) != 24 || [6]byte(f.Payload[:6]) != ask.Peer.MAC {
+		r.publish(r.s)
 		r.abortID(f.ID, wire.StatusInvalidArg)
 		return
 	}
 	length := binary.LittleEndian.Uint64(f.Payload[8:16])
 	if length > archiveLimit {
+		r.publish(r.s)
 		r.abortID(f.ID, wire.StatusInvalidArg)
 		return
 	}
+	expectedSize := binary.LittleEndian.Uint64(f.Payload[16:])
+	if expectedSize == 0 {
+		expectedSize = ask.Total
+	}
+	count := int(binary.LittleEndian.Uint16(f.Payload[6:]))
+	if count == 0 {
+		count = ask.FileCount
+	}
 	total := length
 	if total == 0 {
-		total = binary.LittleEndian.Uint64(f.Payload[16:])
+		total = expectedSize
 	}
-	peer := wire.Peer{MAC: [6]byte(f.Payload[:6])}
-	for _, p := range r.s.Peers {
-		if p.MAC == peer.MAC {
-			peer = p
-			break
-		}
-	}
-	r.clearPeerRefresh()
-	r.s.Active = &Transfer{ID: f.ID, Direction: Receiving, Peer: peer, FileCount: int(binary.LittleEndian.Uint16(f.Payload[6:])), Total: total, Stage: "正在接收"}
+	r.s.Active = &Transfer{Generation: ask.Generation, ID: f.ID, Direction: Receiving, Peer: ask.Peer, Name: ask.Name, FileCount: count, Total: total, Stage: "正在接收"}
 	r.rateTime, r.rateBytes = time.Now(), 0
 	ctx, cancel := context.WithCancel(r.ctx)
-	job := &receiveJob{ctx: ctx, cancel: cancel, id: f.ID, dir: r.s.SaveDir, length: length, expectedSize: binary.LittleEndian.Uint64(f.Payload[16:]), frames: make(chan wire.Frame), events: r.rxEvents, log: r.appendLog}
+	job := &receiveJob{resolvePeer: ask.resolvePeer, ctx: ctx, cancel: cancel, id: f.ID, dir: r.s.SaveDir, length: length, expectedSize: expectedSize, frames: make(chan wire.Frame), events: r.rxEvents, log: r.appendLog}
 	r.rx = job
 	// A cancelled job may still be inside an OS disk operation. Give one
 	// worker at a time ownership of disk I/O so repeated cancellations

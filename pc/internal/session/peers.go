@@ -39,7 +39,7 @@ func (p *peerRefreshRuntime) stopTimer() {
 }
 
 func (r *runtime) refreshPeers(forceNames bool) {
-	if r.l == nil || r.s.RefreshingPeers() || r.s.Active != nil {
+	if r.l == nil || r.s.RefreshingPeers() || r.s.TransferBusy() {
 		return
 	}
 	flags := byte(0)

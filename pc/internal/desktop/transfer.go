@@ -22,24 +22,38 @@ func formatBytes(n uint64) string {
 	}
 }
 
+func transferProgress(a session.Transfer) float64 {
+	if a.Total == 0 {
+		return -1
+	}
+	progress := min(1, float64(a.Bytes)/float64(a.Total))
+	if a.Direction == session.Receiving {
+		return min(0.99, progress)
+	}
+	return progress
+}
+
+func requestTransfer(r *session.ReceiveRequest) session.Transfer {
+	return session.Transfer{
+		Generation: r.Generation, ID: r.ID, Direction: session.Receiving,
+		Peer: r.Peer, Name: r.Name, FileCount: r.FileCount, Total: r.Total,
+	}
+}
+
 func (s *Screen) transferBar() {
 	active := ui.NewMemo(func() session.Transfer {
-		if a := s.state.Get().Active; a != nil {
+		view := s.state.Get()
+		if a := view.Active; a != nil {
 			return *a
+		}
+		if r := view.ReservedReceive; r != nil {
+			transfer := requestTransfer(r)
+			transfer.Stage = "已接受，等待传输"
+			return transfer
 		}
 		return session.Transfer{}
 	})
-	value := ui.NewMemo(func() float64 {
-		a := active.Get()
-		if a.Total == 0 {
-			return -1
-		}
-		progress := min(1, float64(a.Bytes)/float64(a.Total))
-		if a.Direction == session.Receiving {
-			return min(0.99, progress)
-		}
-		return progress
-	})
+	value := ui.NewMemo(func() float64 { return transferProgress(active.Get()) })
 	ui.Column().Style(style.Width(style.Fill), style.Padding(8, 12, 9, 12), style.Gap(5), style.Background(style.Palette.Surface),
 		style.BorderWidth(0, 0, 1, 0), style.BorderColor(style.Palette.Border)).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
@@ -63,6 +77,9 @@ func (s *Screen) transferBar() {
 		})
 		label := ui.NewMemo(func() string {
 			a := active.Get()
+			if a.Direction == session.Receiving {
+				return receiveTitle(a.Name, a.FileCount)
+			}
 			if a.Name == "" && a.FileCount > 0 {
 				return fmt.Sprintf("预计 %d 个文件", a.FileCount)
 			}

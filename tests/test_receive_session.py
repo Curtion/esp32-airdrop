@@ -28,6 +28,13 @@ class ReceivePort(MemoryCdc):
         self.host_frames.extend(FrameDecoder().feed(data))
         return super().write(data)
 
+    def approve(self, bridge, transfer):
+        ask = Frame(Type.RECV_ASK, transfer, bytes(18))
+        self.responses.put(encode(ask))
+        if bridge.next_event() != ask:
+            raise AssertionError("expected a pending RECV_ASK")
+        bridge.reply_receive_ask(transfer, accept=True)
+
 
 class ObservedFile(io.BytesIO):
     def __init__(self):
@@ -46,6 +53,72 @@ class ObservedFile(io.BytesIO):
 
 
 class ReceiveTests(unittest.TestCase):
+    def test_goodbye_rejects_pending_authorization_before_releasing_the_session(self):
+        port = ReceivePort()
+        with BridgeConnection(port) as bridge:
+            bridge.open_session(keepalive=False)
+            bridge.next_event()
+            ask = Frame(Type.RECV_ASK, 0x80000008, bytes(18))
+            port.responses.put(encode(ask))
+            self.assertEqual(bridge.next_event(), ask)
+            bridge.goodbye()
+            self.assertEqual(port.host_frames[-2], Frame(0x26, ask.id, b"\0"))
+            self.assertEqual(port.host_frames[-1].type, Type.GOODBYE)
+            with self.assertRaises(ConnectionAbortedError):
+                bridge.reply_receive_ask(ask.id, accept=True)
+
+    def test_timed_out_or_cancelled_asks_cannot_be_answered_later(self):
+        transfer = 0x80000001
+        ask = Frame(0x25, transfer, bytes(18))
+        for reason in (Status.TIMEOUT, Status.ABORTED):
+            with self.subTest(reason=reason):
+                port = ReceivePort()
+                with BridgeConnection(port) as bridge:
+                    bridge.open_session(keepalive=False)
+                    bridge.next_event()
+                    port.responses.put(encode(ask))
+                    self.assertEqual(bridge.next_event(), ask)
+                    with self.assertRaises(ValueError):
+                        bridge.reply_receive_ask(transfer, accept=2)
+                    abort = Frame(Type.TRANSFER_ABORT, transfer, bytes([reason]))
+                    port.responses.put(encode(abort))
+                    self.assertEqual(bridge.next_event(), abort)
+                    with self.assertRaises(ConnectionAbortedError):
+                        bridge.reply_receive_ask(transfer, accept=True)
+                    self.assertFalse(any(frame.type == 0x26 for frame in port.host_frames))
+                    port.approve(bridge, transfer + 1)
+
+    def test_only_the_matching_accepted_ask_can_start_an_archive(self):
+        port = ReceivePort()
+        transfer = 0x80000031
+        ask = Frame(0x25, transfer, bytes(18))
+        begin = Frame(0x20, transfer, bytes(24))
+        with BridgeConnection(port, heartbeat_interval=.03) as bridge:
+            bridge.open_session()
+            bridge.next_event()
+            port.responses.put(encode(begin) + encode(ask) + encode(begin))
+            self.assertEqual(bridge.next_event(), ask)
+            self.assertTrue(port.ping_received.wait(.5), "heartbeat stopped during authorization")
+            with self.assertRaises(TimeoutError):
+                bridge.next_event(.05)
+            with self.assertRaises(ConnectionAbortedError):
+                bridge.reply_receive_ask(transfer + 1, accept=True)
+            bridge.reply_receive_ask(transfer, accept=False)
+            self.assertEqual(port.host_frames[-1], Frame(0x26, transfer, b"\0"))
+            with self.assertRaises(ConnectionAbortedError):
+                bridge.reply_receive_ask(transfer, accept=True)
+            port.responses.put(encode(begin))
+            next_id = transfer + 1
+            next_ask = Frame(0x25, next_id, bytes(18))
+            port.responses.put(encode(next_ask))
+            self.assertEqual(bridge.next_event(), next_ask)
+            bridge.reply_receive_ask(next_id, accept=True)
+            self.assertEqual(port.host_frames[-1], Frame(0x26, next_id, b"\x01"))
+            next_begin = Frame(0x20, next_id, bytes(24))
+            port.responses.put(encode(begin) + encode(next_begin))
+            self.assertEqual(bridge.next_event(), next_begin)
+            bridge.check_receive_active(next_id)
+
     def test_full_receive_queue_preserves_frames_and_routes_control_during_pause(self):
         transfer = 0x80000001
         port = ReceivePort()
@@ -66,6 +139,7 @@ class ReceiveTests(unittest.TestCase):
              BridgeConnection(port, heartbeat_interval=.03) as bridge:
             bridge.open_session()
             bridge.next_event()
+            port.approve(bridge, transfer)
             port.responses.put(encode(Frame(0x20, transfer, bytes(24))))
             self.assertEqual(bridge.next_event().type, 0x20)
             for index, frame in enumerate(frames):
@@ -86,6 +160,7 @@ class ReceiveTests(unittest.TestCase):
         with patch("tools.bridge_session.DIRECT_RECEIVE_BYTES", 1), BridgeConnection(port) as bridge:
             bridge.open_session(keepalive=False)
             bridge.next_event()
+            port.approve(bridge, transfer)
             port.responses.put(encode(Frame(Type.RECV_BEGIN, transfer, bytes(24))))
             bridge.next_event()
             with patch("tempfile.TemporaryFile", return_value=spill):
@@ -94,9 +169,12 @@ class ReceiveTests(unittest.TestCase):
             abort = Frame(Type.TRANSFER_ABORT, transfer, bytes([Status.ABORTED]))
             begin = Frame(Type.RECV_BEGIN, transfer + 1, bytes(24))
             data = Frame(Type.RECV_DATA, transfer + 1, b"fresh data")
-            port.responses.put(encode(abort) + encode(begin) + encode(data))
+            port.responses.put(encode(abort))
             bridge.ping(43)  # The abort must have reached the queue before the consumer resumes.
-            self.assertEqual([bridge.next_event() for _ in range(3)], [abort, begin, data])
+            self.assertEqual(bridge.next_event(), abort)
+            port.approve(bridge, transfer + 1)
+            port.responses.put(encode(begin) + encode(data))
+            self.assertEqual([bridge.next_event() for _ in range(2)], [begin, data])
             self.assertTrue(spill.cleaned.wait(1))
 
     def test_spill_failure_aborts_only_that_receive(self):
@@ -118,6 +196,7 @@ class ReceiveTests(unittest.TestCase):
                 with BridgeConnection(port) as bridge:
                     bridge.open_session(keepalive=False)
                     bridge.next_event()
+                    port.approve(bridge, transfer)
                     port.responses.put(encode(Frame(Type.RECV_BEGIN, transfer, bytes(24))))
                     bridge.next_event()
                     port.responses.put(encode(Frame(Type.RECV_DATA, transfer, b"overflow")))
@@ -134,6 +213,7 @@ class ReceiveTests(unittest.TestCase):
              patch("tools.bridge_session.ARCHIVE_LIMIT", 4), BridgeConnection(port) as bridge:
             bridge.open_session(keepalive=False)
             bridge.next_event()
+            port.approve(bridge, transfer)
             begin = Frame(Type.RECV_BEGIN, transfer, bytes(24))
             port.responses.put(encode(begin) + encode(Frame(Type.RECV_DATA, transfer, b"123")))
             self.assertEqual(bridge.next_event(), begin)
@@ -169,6 +249,7 @@ class ReceiveTests(unittest.TestCase):
                     bridge.open_session(keepalive=False)
                     bridge.next_event()
                     crc = zlib.crc32(payload)
+                    port.approve(bridge, transfer)
                     for frame in (Frame(0x20, transfer, bytes(24)), Frame(0x21, transfer, payload)):
                         port.responses.put(encode(frame))
                         receiver.handle(bridge.next_event())
@@ -195,6 +276,7 @@ class ReceiveTests(unittest.TestCase):
             with BridgeConnection(port) as bridge, Receiver(bridge, output, report=lambda _: None) as receiver:
                 bridge.open_session(keepalive=False)
                 bridge.next_event()
+                port.approve(bridge, transfer)
                 port.responses.put(encode(Frame(0x20, transfer, bytes(24))))
                 receiver.handle(bridge.next_event())
                 port.responses.put(encode(Frame(0x21, transfer, archive)))
@@ -213,6 +295,7 @@ class ReceiveTests(unittest.TestCase):
                 with BridgeConnection(port) as bridge, Receiver(bridge, tmp, report=lambda _: None) as receiver:
                     bridge.open_session(keepalive=False)
                     bridge.next_event()
+                    port.approve(bridge, transfer)
                     port.responses.put(encode(Frame(0x20, transfer, bytes(24))))
                     with patch.object(tempfile, "tempdir", tmp):
                         receiver.handle(bridge.next_event())
@@ -240,6 +323,7 @@ class ReceiveTests(unittest.TestCase):
             bridge.next_event()
             out = Path(tmp) / "received"
             with Receiver(bridge, out, report=lambda _: None) as receiver:
+                port.approve(bridge, transfer)
                 port.responses.put(encode(Frame(0x20, transfer, bytes(24))) +
                                    encode(Frame(0x21, transfer, archive[:-10])))
                 receiver.handle(bridge.next_event())
@@ -265,6 +349,7 @@ class ReceiveTests(unittest.TestCase):
             bridge.open_session(keepalive=False)
             bridge.next_event()
             with Receiver(bridge, tmp, report=lambda _: None) as receiver:
+                port.approve(bridge, 0x80000003)
                 port.responses.put(encode(Frame(0x20, 0x80000003, bytes(24))) +
                                    encode(Frame(0x21, 0x80000003, archive[:-10])))
                 receiver.handle(bridge.next_event())
@@ -286,16 +371,20 @@ class ReceiveTests(unittest.TestCase):
                 with BridgeConnection(port) as bridge, Receiver(bridge, tmp, report=lambda _: None) as receiver:
                     bridge.open_session(keepalive=False)
                     bridge.next_event()
+                    port.approve(bridge, transfer)
                     port.responses.put(encode(Frame(0x20, transfer, bytes(24))))
                     receiver.handle(bridge.next_event())
                     port.responses.put(bad + encode(Frame(0x23, transfer, bytes(12))) + bad +
-                                       encode(Frame(0x20, transfer + 1, bytes(24))))
+                                       encode(Frame(Type.RECV_ASK, transfer + 1, bytes(18))))
                     bridge.ping(42)  # All events in that OS read have now been routed.
                     self.assertEqual([frame for frame in port.host_frames if frame.type == 0x40],
                                      [Frame(0x40, transfer, b"\x07")])
                     receiver.handle(bridge.next_event())
                     self.assertIsNone(receiver.transfer_id)
                     self.assertEqual(list(Path(tmp).iterdir()), [])
+                    self.assertEqual(bridge.next_event().type, Type.RECV_ASK)
+                    bridge.reply_receive_ask(transfer + 1, accept=True)
+                    port.responses.put(encode(Frame(Type.RECV_BEGIN, transfer + 1, bytes(24))))
                     receiver.handle(bridge.next_event())
                     self.assertEqual(receiver.transfer_id, transfer + 1)
 
@@ -307,6 +396,7 @@ class ReceiveTests(unittest.TestCase):
             bridge.open_session(keepalive=False)
             bridge.next_event()
             with Receiver(bridge, Path(tmp), report=lambda _: None) as receiver:
+                port.approve(bridge, transfer)
                 port.responses.put(encode(Frame(0x20, transfer, bytes(24))) +
                                    encode(Frame(0x21, transfer, archive)))
                 receiver.handle(bridge.next_event())
@@ -329,6 +419,7 @@ class ReceiveTests(unittest.TestCase):
                 bridge.next_event()
                 transfer = 0x80000003
                 prefix = archive[:-8]
+                port.approve(bridge, transfer)
                 for frame in (Frame(0x20, transfer, struct.pack("<6sHQQ", bytes(6), 1, 0, 6)),
                               Frame(0x21, transfer, prefix)):
                     port.responses.put(encode(frame))
@@ -347,6 +438,7 @@ class ReceiveTests(unittest.TestCase):
                 bridge.open_session(keepalive=False)
                 bridge.next_event()
                 transfer = 0x80000004
+                port.approve(bridge, transfer)
                 for frame in (Frame(0x20, transfer, struct.pack("<6sHQQ", bytes(6), 1, len(archive), 6)),
                               Frame(0x21, transfer, archive)):
                     port.responses.put(encode(frame))
@@ -366,6 +458,7 @@ class ReceiveTests(unittest.TestCase):
             bridge.open_session()
             bridge.next_event()
             with Receiver(bridge, tmp, report=lambda _: None) as receiver:
+                port.approve(bridge, transfer)
                 port.responses.put(encode(Frame(0x20, transfer, bytes(24))))
                 receiver.handle(bridge.next_event())
 
@@ -390,6 +483,7 @@ class ReceiveTests(unittest.TestCase):
             bridge.open_session(keepalive=False)
             bridge.next_event()
             with Receiver(bridge, Path(tmp), report=lambda _: None) as receiver:
+                port.approve(bridge, transfer)
                 for frame in (Frame(0x20, transfer, struct.pack("<6sHQQ", bytes(6), 1, len(archive), 6)),
                               Frame(0x21, transfer, archive),
                               Frame(0x23, transfer, struct.pack("<QI", len(archive), 0))):
@@ -405,6 +499,7 @@ class ReceiveTests(unittest.TestCase):
             bridge.open_session(keepalive=False)
             bridge.next_event()
             transfer = 0x80001029
+            port.approve(bridge, transfer)
             port.responses.put(encode(Frame(0x20, transfer, bytes(24))))
             self.assertEqual(bridge.next_event().id, transfer)
             bridge.ack_receive(transfer, status=0, files=3, crc=0x12345678)

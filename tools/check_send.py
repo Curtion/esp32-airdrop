@@ -176,7 +176,8 @@ def main():
     parser.add_argument("--port")
     parser.add_argument("--mac", required=True)
     parser.add_argument("--host-key-alias")
-    parser.add_argument("--sizes", type=int, nargs="+", default=[49153, 3145741])
+    parser.add_argument("--sizes", type=int, nargs="+", default=[3145741],
+                        help="send one file per size (default: one 3145741-byte file)")
     parser.add_argument("--skip-busy", action="store_true", help="time the native transfer without concurrent checks")
     args = parser.parse_args()
     if not all(1 <= size <= 128 << 20 for size in args.sizes):

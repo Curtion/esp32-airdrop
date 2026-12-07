@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 
-from .bridge_protocol import Frame, Status, Type, encode
+from .bridge_protocol import Frame, ReceiveAsk, Status, Type, encode
 from .bridge_receive import Receiver
 from .bridge_session import BridgeConnection, open_port
 from .check_usb_session import check, expect_no_session
@@ -110,10 +110,15 @@ def run_transfer(case, bridge, port, ssh, address, work):
           interactive_mac_fixture(ssh, "mac_receive_faults.py", address, mode,
                                   imports=("mac_discover.py", "mac_receive_gate.py"),
                                   timeout=170 if case == "ack-deadline" else 75) as mac):
+        ask = wait_frame(bridge, receiver, Type.RECV_ASK)
+        meta = ReceiveAsk.decode(ask.payload)
+        check(meta.primary_name == "fixture.txt" and meta.expected_size == len(CONTENTS),
+              f"unexpected RECV_ASK metadata: {meta}")
+        bridge.reply_receive_ask(ask.id, accept=True)
         sent = mac.stdout.readline().split()
         check(len(sent) == 5 and sent[0] == "SENT", f"missing paired Mac archive summary: {sent}")
         first_size, first_crc, full_size, full_crc = map(int, sent[1:])
-        begin = wait_frame(bridge, receiver, Type.RECV_BEGIN)
+        begin = wait_frame(bridge, receiver, Type.RECV_BEGIN, ask.id)
         check(begin.id >= 0x80000001 and len(begin.payload) == 24, "invalid RECV_BEGIN")
         expected_len = full_size if mode == "fixed" else 0
         check(struct.unpack_from("<Q", begin.payload, 8)[0] == expected_len, "unexpected upload length")
@@ -241,8 +246,9 @@ def main():
     parser.add_argument("--mac", required=True, help="paired Mac SSH destination")
     parser.add_argument("--host-key-alias", help="paired Mac's known_hosts identity")
     parser.add_argument("--case", choices=CASES, nargs="+", action="extend",
-                        help="selected checks (default: all except the two-minute ack-deadline)")
+                        help="selected receive faults (default: omit-end-complete)")
     args = parser.parse_args()
+    cases = args.case or ["omit-end-complete"]
     ssh = ssh_to_mac(args.mac, args.host_key_alias)
     try:
         with tempfile.TemporaryDirectory(prefix="bridge-receive-faults-") as temporary:
@@ -256,15 +262,16 @@ def main():
                         bridge.next_event(timeout=0)
                 except TimeoutError:
                     pass
-                for index, case in enumerate(args.case or CASES[:-1]):
+                for index, case in enumerate(cases):
                     work = Path(temporary, f"{index}-{case}")
                     print(f"Checking {case}", flush=True)
                     run_transfer(case, bridge, port, ssh, address, work)
-                    if case not in SUCCESS:
-                        if case == "heartbeat-loss":
-                            expect_no_session(bridge)
-                            bridge.open_session()
-                        run_transfer("recovery", bridge, port, ssh, address, work / "next")
+                    if case == "heartbeat-loss":
+                        expect_no_session(bridge)
+                        bridge.open_session()
+                # Each next case already exercises the released receive slot.
+                if cases[-1] not in SUCCESS:
+                    run_transfer("recovery", bridge, port, ssh, address, Path(temporary, "recovery"))
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"FAIL {exc}", file=sys.stderr)

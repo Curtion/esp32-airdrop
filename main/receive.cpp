@@ -10,10 +10,8 @@
 #include <atomic>
 #include <cstring>
 #include <limits>
-#include <memory>
 
 #include "esp_attr.h"
-#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -24,15 +22,17 @@ namespace {
 using Address = std::array<uint8_t, 16>;
 constexpr uint64_t archive_limit = 1ull << 30;
 constexpr int64_t reservation_us = 30'000'000;
+constexpr int64_t ask_timeout_us = 60'000'000;
 constexpr int64_t ack_timeout_us = 120'000'000;
 constexpr int64_t tail_flush_us = 50'000;
 enum class Phase {
-    idle, ask, reserved, admitted, upload, draining_end, waiting_ack, committed
+    idle, ask, waiting_ask_reply, approved, reserved, admitted, upload, draining_end, waiting_ack, committed
 };
 
-StaticSemaphore_t mutex_storage, space_storage, work_storage, result_storage;
-SemaphoreHandle_t mutex, space, work, result;
+StaticSemaphore_t mutex_storage, ask_buffer_storage, space_storage, work_storage, result_storage;
+SemaphoreHandle_t mutex, ask_buffer_mutex, space, work, result;
 EXT_RAM_BSS_ATTR std::array<uint8_t, 128 * 1024> ring;
+EXT_RAM_BSS_ATTR std::array<uint8_t, bplist::max_ask_bytes> ask_buffer;
 struct Slot {
     Phase phase{};
     uint32_t id{}, lease{};
@@ -44,7 +44,7 @@ struct Slot {
     size_t read{}, write{}, used{};
     std::array<uint8_t, 24> begin{};
     ArchiveDigest digest{};
-    bool began{}, chunked{}, has_pending_ack{};
+    bool ask_sent{}, began{}, chunked{}, has_pending_ack{};
     std::array<uint8_t, 8> pending_ack{};
 };
 Slot slot;
@@ -57,9 +57,9 @@ public:
 };
 
 bool send(Type type, uint32_t id, std::span<const uint8_t> payload, TickType_t timeout = 0) {
-    std::array<uint8_t, header_size + 24> frame;
-    const size_t size = encode_frame({type, id, payload}, frame);
-    return size && usb::write_frame(std::span(frame).first(size), timeout);
+    std::array<uint8_t, header_size> header;
+    return encode_header(type, id, payload.size(), crc32(0, payload), header) &&
+           usb::write_frame_parts(header, payload, timeout);
 }
 
 struct PendingAbort {
@@ -80,7 +80,7 @@ bool send_abort(TickType_t timeout) {
 void release(Status reason) {
     if (slot.phase == Phase::idle) return;
     if (slot.cancelled) slot.cancelled->store(true);
-    if (slot.began && reason != Status::ok) {
+    if (slot.ask_sent && reason != Status::ok) {
         pending_abort = {slot.id, reason};
         if (!send_abort(pdMS_TO_TICKS(10))) xSemaphoreGive(work);
     }
@@ -100,6 +100,7 @@ uint32_t claim(bool ask, const Address& peer, uint32_t& generation,
     expire_locked();
     if (!session_generation || (generation && generation != session_generation)) return 0;
     if (slot.phase == Phase::idle) {
+        if (!ask) return 0;
         slot.lease = discovery::acquire_transfer(health::TransferActivity::receiving);
         if (!slot.lease) return 0;
         if (++last_id < 0x80000001) last_id = 0x80000001;
@@ -162,6 +163,12 @@ bool pump(bool& wait_flush) {
         // A stalled IN endpoint may free space long after cancellation. Publish
         // the old terminal frame before admitting any bytes from the next job.
         if (pending_abort.id && !send_abort(0)) return true;
+        if (slot.phase == Phase::waiting_ask_reply && !slot.ask_sent) {
+            std::array<uint8_t, max_receive_ask> payload;
+            const auto size = receive_ask(slot.peer, slot.metadata, payload);
+            slot.ask_sent = send(Type::recv_ask, slot.id, std::span(payload).first(size), pdMS_TO_TICKS(10));
+            return !slot.ask_sent;
+        }
         if (slot.phase != Phase::upload && slot.phase != Phase::draining_end) return false;
         if (!slot.began) {
             if (!send(Type::recv_begin, slot.id, slot.begin, pdMS_TO_TICKS(10))) return true;
@@ -274,40 +281,64 @@ Status await_ack(uint32_t id) {
 }
 
 struct AskBody {
-    std::unique_ptr<uint8_t, decltype(&heap_caps_free)> bytes{nullptr, heap_caps_free};
-    size_t size{}, capacity{};
+    size_t size{};
     static bool append(void* context, std::span<const uint8_t> data) {
         auto& body = *static_cast<AskBody*>(context);
-        if (body.bytes && data.size() <= body.capacity - body.size) {
-            std::memcpy(body.bytes.get() + body.size, data.data(), data.size());
+        if (body.size <= ask_buffer.size() && data.size() <= ask_buffer.size() - body.size) {
+            std::memcpy(ask_buffer.data() + body.size, data.data(), data.size());
             body.size += data.size();
         } else {
-            body.bytes.reset();
+            body.size = ask_buffer.size() + 1;
         }
         return true;
     }
 };
 
 bool read_ask(http::Reader& reader, const http::Request& request, uint32_t id) {
+    // An invalidated worker may still be unwinding its read as the next Ask arrives.
+    // Only HTTP readers share this mutex. USB and the session watchdog never take it.
+    xSemaphoreTake(ask_buffer_mutex, portMAX_DELAY);
     AskBody body;
-    body.capacity = request.chunked ? bplist::max_ask_bytes :
-                    request.length <= bplist::max_ask_bytes ? static_cast<size_t>(request.length) : 0;
-    if (body.capacity) body.bytes.reset(static_cast<uint8_t*>(
-        heap_caps_malloc(body.capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
-    if (!reader.stream_body(request, std::numeric_limits<uint64_t>::max(), AskBody::append, &body)) return false;
-    const auto metadata = body.bytes ? bplist::read_ask({body.bytes.get(), body.size}) : bplist::AskMetadata{};
+    const bool complete = reader.stream_body(request, std::numeric_limits<uint64_t>::max(), AskBody::append, &body);
+    const auto metadata = complete && body.size <= ask_buffer.size()
+        ? bplist::read_ask(std::span(ask_buffer).first(body.size)) : bplist::AskMetadata{};
+    xSemaphoreGive(ask_buffer_mutex);
+    if (!complete) return false;
     Guard guard;
     if (slot.id != id || slot.phase != Phase::ask) return false;
     slot.metadata = metadata;
-    slot.phase = Phase::reserved;
-    slot.deadline = esp_timer_get_time() + reservation_us;
+    slot.phase = Phase::waiting_ask_reply;
+    slot.deadline = esp_timer_get_time() + ask_timeout_us;
+    xSemaphoreGive(work);
     return true;
+}
+
+bool await_decision(tls::Connection& connection, uint32_t id) {
+    for (;;) {
+        const bool connected = connection.poll_open();
+        {
+            Guard guard;
+            expire_locked();
+            if (slot.id != id) return false;
+            if (!connected) {
+                release(Status::aborted);
+                return false;
+            }
+            if (slot.phase == Phase::approved) {
+                slot.phase = Phase::reserved;
+                slot.deadline = esp_timer_get_time() + reservation_us;
+                return true;
+            }
+        }
+        xSemaphoreTake(result, pdMS_TO_TICKS(50));
+    }
 }
 
 }  // namespace
 
 esp_err_t init() {
     mutex = xSemaphoreCreateMutexStatic(&mutex_storage);
+    ask_buffer_mutex = xSemaphoreCreateMutexStatic(&ask_buffer_storage);
     space = xSemaphoreCreateBinaryStatic(&space_storage);
     work = xSemaphoreCreateBinaryStatic(&work_storage);
     result = xSemaphoreCreateBinaryStatic(&result_storage);
@@ -343,7 +374,20 @@ void bad_usb_frame() {
 
 bool dispatch(Frame frame) {
     Guard guard;
+    expire_locked();
     if (frame.id != slot.id) return false;
+    if (frame.type == Type::recv_ask_reply) {
+        const auto accept = ask_decision(frame.payload);
+        if (slot.phase != Phase::waiting_ask_reply || !slot.ask_sent || !accept.has_value()) return false;
+        if (*accept) {
+            slot.phase = Phase::approved;
+            slot.deadline = 0;
+            xSemaphoreGive(result);
+        } else {
+            release(Status::ok);
+        }
+        return true;
+    }
     if (frame.type == Type::transfer_abort && frame.payload.size() == 1) {
         release(Status::ok);  // The host already knows the terminal reason.
         return true;
@@ -378,7 +422,10 @@ bool request(tls::Connection& connection, http::Reader& reader, const http::Requ
     } else if (connection.watch(&cancelled) &&
                (!request.expect_continue || connection.write("HTTP/1.1 100 Continue\r\n\r\n"))) {
         if (ask) {
-            ok = read_ask(reader, request, id);
+            if (read_ask(reader, request, id)) {
+                status = "401 Unauthorized";
+                ok = await_decision(connection, id);
+            }
         } else if (start_upload(id, request.length, request.chunked)) {
             if (reader.stream_body(request, archive_limit, append, &id)) {
                 ok = await_ack(id) == Status::ok;
@@ -396,9 +443,10 @@ bool request(tls::Connection& connection, http::Reader& reader, const http::Requ
         Guard guard;
         if (slot.id == id) release(Status::aborted);
     }
-    connection.watch(nullptr);
+    if (!ok || !ask) connection.watch(nullptr);
     const bool replied = http::respond(connection, ok ? "200 OK" : status, ok && keep_alive,
                                        ok && ask ? identity::discover() : std::span<const uint8_t>{});
+    if (ok && ask) connection.watch(nullptr);
     {
         Guard guard;
         // Another worker may have taken the accepted Ask on a new connection.

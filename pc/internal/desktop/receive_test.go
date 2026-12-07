@@ -56,10 +56,8 @@ func TestReceiveBarAndConfirmedDisconnect(t *testing.T) {
 	// One file, unknown HTTP length, expected original size 100 bytes.
 	begin := []byte{0, 1, 2, 3, 0xA1, 0xB2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0}
 	const id = 0x80000001
-	if err := b.Emit(wire.Frame{Type: wire.RecvBegin, ID: id, Payload: begin}); err != nil {
-		t.Fatal(err)
-	}
-	waitText(t, c, tt, "接收 ← 未命名苹果设备 (A1:B2)", "预计 1 个文件", "取消")
+	beginReceive(t, b, c, id, begin)
+	waitText(t, c, tt, "接收 ← 00:01:02:03:A1:B2", "未知文件", "取消")
 	if err := tt.Click("断开"); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +97,7 @@ func TestCancelPressCannotAbortReplacementWithReusedWireID(t *testing.T) {
 	}
 	header := make([]byte, 24)
 	header[5] = 1
-	emit(wire.RecvBegin, header)
+	beginReceive(t, b, c, id, header)
 	waitText(t, c, view, "00:01")
 	button, ok := view.Find("取消")
 	if !ok {
@@ -109,7 +107,7 @@ func TestCancelPressCannotAbortReplacementWithReusedWireID(t *testing.T) {
 	view.Press(ui.Point{X: x, Y: y}, 0)
 	emit(wire.TransferAbort, []byte{wire.StatusAborted})
 	header[5] = 2
-	emit(wire.RecvBegin, header)
+	beginReceive(t, b, c, id, header)
 	waitText(t, c, view, "00:02")
 	view.Release(ui.Point{X: x, Y: y})
 	savedir := t.TempDir()

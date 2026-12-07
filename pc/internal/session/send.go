@@ -67,7 +67,7 @@ func (r *runtime) sendOutcomeMessage() string {
 
 func (r *runtime) beginSend(req sendRequest) {
 	switch {
-	case r.s.Active != nil:
+	case r.s.TransferBusy():
 		r.sendMessage("已有传输正在进行，请等待结束或先取消")
 		return
 	case len(req.paths) != 1:

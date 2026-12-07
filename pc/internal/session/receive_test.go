@@ -36,7 +36,20 @@ func dvzipMembers(files ...string) []byte {
 	return append(block, cpio...)
 }
 
-func beginReceive(t *testing.T, b *simulator.Bridge, files uint16, length, estimate uint64) {
+func beginReceive(t *testing.T, c *session.Controller, b *simulator.Bridge, files uint16, length, estimate uint64) {
+	t.Helper()
+	askReceive(t, b, wire.ReceiveAsk{MAC: [6]byte{1, 2, 3, 4, 5, 6}, FileCount: files, Total: estimate})
+	req := c.Snapshot().PendingReceive
+	if req == nil {
+		t.Fatal("missing receive authorization")
+	}
+	c.AcceptReceive(req.Generation, req.ID)
+	synctest.Wait()
+	wantDecision(t, b, 1)
+	beginFrame(t, b, files, length, estimate)
+}
+
+func beginFrame(t *testing.T, b *simulator.Bridge, files uint16, length, estimate uint64) {
 	t.Helper()
 	p := binary.LittleEndian.AppendUint16([]byte{1, 2, 3, 4, 5, 6}, files)
 	p = binary.LittleEndian.AppendUint64(p, length)
@@ -79,7 +92,7 @@ func TestChunkedReceiveCommitsImmediatelyWithoutEndAndReportsResolvedPeer(t *tes
 		c.ChangeSaveDir(save)
 		synctest.Wait()
 		data := dvzipMembers("a/图片.txt", "b/图片.txt")
-		beginReceive(t, b, 2, 0, 20)
+		beginReceive(t, c, b, 2, 0, 20)
 		emitReceive(t, b, wire.RecvData, data[:7])
 		c.RefreshPeers(true)
 		synctest.Wait()
@@ -142,8 +155,8 @@ func TestReceivePublishesOnlyAfterFinalChecksumAndRetainsChosenDirectory(t *test
 		}
 		c.ChangeSaveDir(save)
 		synctest.Wait()
-		beginReceive(t, b, 1, uint64(len(data)), 4)
-		if s := c.Snapshot().Active; s == nil || s.FileCount != 1 || s.Total != uint64(len(data)) || s.Peer.DisplayName() != "未命名苹果设备 (05:06)" {
+		beginReceive(t, c, b, 1, uint64(len(data)), 4)
+		if s := c.Snapshot().Active; s == nil || s.FileCount != 1 || s.Total != uint64(len(data)) || s.Peer.DisplayName() != "01:02:03:04:05:06" {
 			t.Fatalf("begin %+v", s)
 		}
 		emitReceive(t, b, wire.RecvData, data)
@@ -191,7 +204,7 @@ func TestPausedSpoolResumesSameArchiveWithHeartbeatStatsAndBusy(t *testing.T) {
 		defer func() { resume(); cancel(); <-done }()
 		c.ChangeSaveDir(save)
 		synctest.Wait()
-		beginReceive(t, b, 1, uint64(len(data)), uint64(len(content)))
+		beginReceive(t, c, b, 1, uint64(len(data)), uint64(len(content)))
 		streamed := make(chan error, 1)
 		go func() {
 			for chunk := range slices.Chunk(data, 999) {
@@ -248,10 +261,10 @@ func TestCancelCommandOnlyAbortsTheDisplayedGeneration(t *testing.T) {
 		b := ports.Add(portA, "桥接器")
 		c, stop := runController(t, ports, cfg)
 		defer stop()
-		beginReceive(t, b, 1, 0, 0)
+		beginReceive(t, c, b, 1, 0, 0)
 		first := c.Snapshot().Active
 		emitReceive(t, b, wire.TransferAbort, []byte{wire.StatusAborted})
-		beginReceive(t, b, 1, 0, 0)
+		beginReceive(t, c, b, 1, 0, 0)
 		c.CancelTransfer(first)
 		synctest.Wait()
 		if c.Snapshot().Active == nil || count(b, wire.TransferAbort) != 0 {
@@ -277,7 +290,7 @@ func TestFullReceiveBacklogKeepsTransferUntilCancelled(t *testing.T) {
 		go func() { defer close(done); c.Run(ctx) }()
 		defer func() { resume(); cancel(); <-done }()
 		synctest.Wait()
-		beginReceive(t, b, 1, 0, 0)
+		beginReceive(t, c, b, 1, 0, 0)
 		// No reply can be observed while USB IN is intentionally backpressured.
 		b.SetSilent(true)
 		sent := make(chan struct{})

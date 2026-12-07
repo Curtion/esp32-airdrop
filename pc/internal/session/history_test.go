@@ -22,10 +22,10 @@ func TestOfflineHistoryRestoresTerminalTransfersAndPublishedFileSizes(t *testing
 		c.ChangeSaveDir(dest)
 		synctest.Wait()
 		archive := dvzipMembers("苹果.txt", "文档.txt")
-		beginReceive(t, b, 2, uint64(len(archive)), 0)
+		beginReceive(t, c, b, 2, uint64(len(archive)), 0)
 		emitReceive(t, b, wire.RecvData, archive)
 		emitReceive(t, b, wire.RecvEnd, checksumRequest(archive))
-		beginReceive(t, b, 1, 0, 9)
+		beginReceive(t, c, b, 1, 0, 9)
 		c.CancelTransfer(c.Snapshot().Active)
 		synctest.Wait()
 		c.SendFiles(recipient, []string{path})
@@ -60,7 +60,7 @@ func TestHistoryRetainsNewestHundredThroughRestart(t *testing.T) {
 		b := ports.Add(portA, "桥接器")
 		c, stop := runController(t, ports, cfg)
 		for n := 1; n <= 102; n++ {
-			beginReceive(t, b, 1, 0, uint64(n))
+			beginReceive(t, c, b, 1, 0, uint64(n))
 			c.CancelTransfer(c.Snapshot().Active)
 			synctest.Wait()
 			time.Sleep(time.Millisecond)
@@ -94,7 +94,7 @@ func TestCorruptHistoryStartsEmptyAndAcceptsNewTransfers(t *testing.T) {
 			if c.Snapshot().Phase != session.Connected || len(c.History().Records) != 0 {
 				t.Fatalf("damaged history %q: phase %v, history %+v", damaged, c.Snapshot().Phase, c.History())
 			}
-			beginReceive(t, b, 1, 0, 9)
+			beginReceive(t, c, b, 1, 0, 9)
 			c.CancelTransfer(c.Snapshot().Active)
 			synctest.Wait()
 			stop()

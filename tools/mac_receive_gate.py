@@ -35,17 +35,22 @@ def require_busy(address, scope, path):
             raise ValueError(f"concurrent {path} did not return HTTP 503: {line!r}")
 
 
-def verify(address):
-    scope = socket.if_nametoindex("awdl0")
-    files = {"one.txt": b"123", "two.txt": b"4567"}
-    ask = {"Files": [{"FileName": name, "FileSize": len(data)} for name, data in files.items()]}
-    cpio = b"".join(member(name, data) for name, data in files.items())
-    archive = gzip.compress(cpio + member("TRAILER!!!", mode=0), mtime=0)
+def ask_before_upload(address, scope, files):
+    ask = {"SenderComputerName": "Mac fixture", "Files": [
+        {"FileName": name, "FileSize": len(data)} for name, data in files.items()
+    ]}
     with connect(address, scope) as tls:
         status, _ = post(tls, address, "/Ask", plistlib.dumps(ask, fmt=plistlib.FMT_BINARY))
         if status != 200:
             raise ValueError(f"/Ask returned HTTP {status}")
 
+
+def verify(address):
+    scope = socket.if_nametoindex("awdl0")
+    files = {"one.txt": b"123", "two.txt": b"4567"}
+    cpio = b"".join(member(name, data) for name, data in files.items())
+    archive = gzip.compress(cpio + member("TRAILER!!!", mode=0), mtime=0)
+    ask_before_upload(address, scope, files)
     with connect(address, scope, 30) as upload:
         header = (f"POST /Upload HTTP/1.1\r\nHost: [{address}]\r\n"
                   f"Content-Length: {len(archive)}\r\nConnection: close\r\n\r\n")
