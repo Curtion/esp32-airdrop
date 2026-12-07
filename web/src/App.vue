@@ -110,7 +110,6 @@ onMounted(load)
           </template>
           <div v-else-if="!localMode">
             <p class="headline">暂无在线固件</p>
-            <p class="body-muted">首个正式版发布后会在这里显示。已有固件包时，可使用本地固件。</p>
           </div>
         </div>
         <div class="chip-shell" aria-label="目标芯片 ESP32-C5">
