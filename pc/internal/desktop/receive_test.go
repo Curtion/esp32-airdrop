@@ -34,7 +34,7 @@ func TestSaveDirectoryCanBeChangedAndOpenedOffline(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	screen := desktop.New(c)
 	screen.Files = shell
-	view := ui.NewTester(screen.View, 460, 680)
+	view := newWindowTester(screen, 460, 680)
 	waitText(t, c, view, "保存目录", "更改")
 	if err := view.Click("更改"); err != nil {
 		t.Fatal(err)
@@ -106,12 +106,12 @@ func TestCancelPressCannotAbortReplacementWithReusedWireID(t *testing.T) {
 		t.Fatal("missing cancel button")
 	}
 	x, y := button.X+button.W/2, button.Y+button.H/2
-	view.Press(x, y)
+	view.Press(ui.Point{X: x, Y: y}, 0)
 	emit(wire.TransferAbort, []byte{wire.StatusAborted})
 	header[5] = 2
 	emit(wire.RecvBegin, header)
 	waitText(t, c, view, "00:02")
-	view.Release(x, y)
+	view.Release(ui.Point{X: x, Y: y})
 	savedir := t.TempDir()
 	c.ChangeSaveDir(savedir)
 	waitText(t, c, view, savedir)

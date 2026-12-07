@@ -51,7 +51,8 @@ idf.py -B $off -D IDF_TARGET=esp32c5 -D "SDKCONFIG=$off/sdkconfig" -D "SDKCONFIG
 在 `pc/` 目录运行。首次构建时安装与 `go.mod` 版本一致的 MyGo CLI。
 
 ```powershell
-go install github.com/egoist/mygo/cmd/mygo@v0.11.1
+$mygoVersion = go list -m -f '{{.Version}}' github.com/egoist/mygo
+go install "github.com/egoist/mygo/cmd/mygo@$mygoVersion"
 mygo build -platform windows/amd64 -skip-installer
 ```
 

@@ -18,7 +18,7 @@ import (
 
 // Leave the transfer active for the caller's screenshot. All progress comes
 // from USB frames, including the bytes actually consumed by the sending peer.
-func visualTransfer(t *testing.T, c *session.Controller, tt *ui.Tester, b *simulator.Bridge, sending bool) {
+func visualTransfer(t *testing.T, c *session.Controller, tt *windowTester, b *simulator.Bridge, sending bool) {
 	t.Helper()
 	const total = 48 << 10
 	const name = "桥接器 测量记录.csv"
@@ -36,7 +36,7 @@ func visualTransfer(t *testing.T, c *session.Controller, tt *ui.Tester, b *simul
 			t.Fatal(err)
 		}
 		row, ok := tt.Find("向 书房 Mac mini 发文件")
-		if !ok || !tt.DropFiles(row.X+row.W/2, row.Y+row.H/2, path) {
+		if !ok || !tt.DropFiles(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2}, path) {
 			t.Fatal("无法将文件拖至书房 Mac mini")
 		}
 		id = waitVisualSendFrame(t, b, wire.SendStart).ID
@@ -66,7 +66,7 @@ func visualTransfer(t *testing.T, c *session.Controller, tt *ui.Tester, b *simul
 	for {
 		a := c.Snapshot().Active
 		if a != nil && a.Bytes == total/2 && a.Rate > 0 {
-			tt.Frame()
+			tt.syncFrame()
 			return
 		}
 		select {
@@ -96,7 +96,7 @@ func TestTransferNumbersStayAlignedAtMinimumWidth(t *testing.T) {
 	ports := simulator.New()
 	bridge := ports.Add(serial.Port{Name: "COM7", Serial: "test"}, "桥接器")
 	c, tt := startDisplay(t, ports)
-	tt.SetSize(360, 440)
+	tt.Resize(360, 440)
 	tt.SetDark(false)
 	waitText(t, c, tt, "已同步")
 	const id = 0x80000001

@@ -27,7 +27,7 @@ func TestSettingsPersistAppearanceDirectoryAndBackgroundNotifications(t *testing
 	shell := &residentShell{fileShell: fileShell{next: dest}}
 	resident := desktop.NewResident(screen, shell)
 	resident.Start()
-	tt := ui.NewTester(screen.View, 460, 680)
+	tt := newWindowTester(screen, 460, 680)
 	waitText(t, c, tt, "设置")
 	click := func(label string) {
 		t.Helper()
@@ -45,23 +45,39 @@ func TestSettingsPersistAppearanceDirectoryAndBackgroundNotifications(t *testing
 	waitText(t, c, tt, dest)
 	click("深色")
 	click("后台接收系统通知")
-	deadline := time.Now().Add(2 * time.Second)
+	// Opening config.json while Windows is replacing it can deny the rename.
+	// The controller publishes these preferences after the atomic save succeeds.
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
 	for {
-		data, _ := os.ReadFile(filepath.Join(dir, "config.json"))
-		var saved map[string]any
-		_ = json.Unmarshal(data, &saved)
-		if saved["theme"] == "dark" && saved["receive_notifications"] == false && saved["save_dir"] == dest {
+		state := c.Snapshot()
+		if state.PreferenceError != "" {
+			t.Fatal(state.PreferenceError)
+		}
+		if state.Theme == "dark" && !state.ReceiveNotifications && state.SaveDir == dest {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("偏好设置未写入：%s", data)
+		select {
+		case <-c.Changes():
+		case <-deadline.C:
+			t.Fatalf("等待设置提交超时：theme=%q notify=%v dir=%q", state.Theme, state.ReceiveNotifications, state.SaveDir)
 		}
-		time.Sleep(5 * time.Millisecond)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved map[string]any
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved["theme"] != "dark" || saved["receive_notifications"] != false || saved["save_dir"] != dest {
+		t.Fatalf("偏好设置未写入：%s", data)
 	}
 	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
+	tt.syncFrame()
 	dark := color.RGBA{0x1c, 0x1f, 0x22, 255}
-	diag := ui.NewTester(desktop.NewDiagnostics(c, nil, nil).View, 760, 540)
+	diag := newWindowTester(desktop.NewDiagnostics(c, nil, nil), 760, 540)
 	if tt.Image().RGBAAt(2, 2) != dark || tt.Image().RGBAAt(2, 340) != (color.RGBA{0x14, 0x16, 0x18, 255}) || diag.Image().RGBAAt(2, 2) != dark {
 		t.Fatal("主窗口与诊断窗口没有即时应用已选主题")
 	}
@@ -87,13 +103,13 @@ func TestStartupLoadsDarkAppearanceAndLeavesSystemLoginPreferenceAlone(t *testin
 	if !shell.focused || !shell.tray.Login {
 		t.Fatal("手动启动应显示窗口并回读开机自启动")
 	}
-	tt := ui.NewTester(screen.View, 460, 680)
+	tt := newWindowTester(screen, 460, 680)
 	deadline := time.After(2 * time.Second)
 	dark := color.RGBA{0x1c, 0x1f, 0x22, 255}
 	for tt.Image().RGBAAt(2, 2) != dark {
 		select {
 		case <-c.Changes():
-			tt.Frame()
+			tt.syncFrame()
 		case <-deadline:
 			t.Fatal("重新启动后未还原深色设置")
 		}
@@ -109,8 +125,47 @@ func TestStartupLoadsDarkAppearanceAndLeavesSystemLoginPreferenceAlone(t *testin
 	if err := tt.Click("开机自启动"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
+	tt.syncFrame()
 	if shell.tray.Login || !tt.HasText("未能更改开机自启动，请检查系统启动应用设置："+os.ErrPermission.Error()) {
 		t.Fatal("系统拒绝写入时应恢复勾选状态并说明原因", tt.Texts())
+	}
+}
+
+func TestFailedPreferenceSaveRestoresSelectedControls(t *testing.T) {
+	for _, tc := range []struct {
+		label       string
+		wantChecked bool
+	}{
+		{"深色", false},
+		{"后台接收系统通知", true},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			dir := t.TempDir()
+			// A directory at the file destination makes replacement fail on every platform.
+			if err := os.Mkdir(filepath.Join(dir, "config.json"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			c := session.New(simulator.New(), dir)
+			ctx, stop := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { defer close(done); c.Run(ctx) }()
+			defer func() { stop(); <-done }()
+			tt := newWindowTester(desktop.New(c), 460, 680)
+			home, err := os.UserHomeDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitText(t, c, tt, filepath.Join(home, "Downloads", "AirDrop"))
+			if err := tt.Click("设置"); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.Click(tc.label); err != nil {
+				t.Fatal(err)
+			}
+			waitText(t, c, tt, "无法保存偏好设置，请检查配置目录权限")
+			if control, ok := tt.AccessNamed(tc.label); !ok || control.Checked != tc.wantChecked {
+				t.Fatalf("%s 在保存失败后应恢复已提交值 %v，实际为 %+v", tc.label, tc.wantChecked, control)
+			}
+		})
 	}
 }

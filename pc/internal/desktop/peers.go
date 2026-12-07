@@ -2,11 +2,12 @@ package desktop
 
 import (
 	"fmt"
-	"net"
+	"slices"
 	"time"
 
 	"github.com/Curtion/esp32-airdrop/pc/internal/session"
 	"github.com/Curtion/esp32-airdrop/pc/internal/wire"
+	st "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
@@ -14,52 +15,25 @@ import (
 const peerRefreshErrorToastID = "peer-refresh-error"
 
 type peerFeedback struct {
-	seenHighlightSeq  uint64
-	pendingFlash      map[[6]byte]bool
 	seenRefreshErrSeq uint64
 	refreshToastOpen  bool
-	lastCount         int
-	countDecreased    bool
-	lastRefreshKind   session.PeerRefreshKind
-	pulseRound        uint64
+	flashSeq          uint64
+	flashed           map[[6]byte]bool
 }
 
-type peerPulseLoopKey struct{ round uint64 }
+var peerRowTransition = ui.Animate(&ui.Transition{
+	Animation: ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut},
+	Position:  true,
+})
 
-var peerRowTransition = ui.ElementTransition{
-	Duration: 220 * time.Millisecond,
-	Ease:     ui.EaseOut,
-	Position: true,
-	Enter:    &ui.Motion{Opacity: 0, Y: -4},
-	Exit:     &ui.Motion{Opacity: 0, Y: -4, Collapse: true},
-}
-
-var peerEmptyTransition = ui.ElementTransition{
-	Duration: 200 * time.Millisecond,
-	Ease:     ui.EaseOut,
-	Enter:    &ui.Motion{Opacity: 0},
-	Exit:     &ui.Motion{Opacity: 0},
-}
+var peerEmptyTransition = ui.Animate(&ui.Transition{
+	Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut},
+	Opacity:   true,
+})
 
 func (s *Screen) syncPeerFeedback(c *ui.Context, state session.Snapshot) {
-	if state.PeerRefresh == session.PeerRefreshList && s.peerUI.lastRefreshKind != session.PeerRefreshList {
-		s.peerUI.pulseRound++
-	}
-	s.peerUI.lastRefreshKind = state.PeerRefresh
-
-	if state.PeerHighlightSeq > s.peerUI.seenHighlightSeq {
-		s.peerUI.seenHighlightSeq = state.PeerHighlightSeq
-		if state.Phase == session.Connected && state.Active == nil {
-			if s.peerUI.pendingFlash == nil {
-				s.peerUI.pendingFlash = make(map[[6]byte]bool)
-			}
-			for _, mac := range state.HighlightedMACs {
-				s.peerUI.pendingFlash[mac] = true
-			}
-		}
-	}
-	if state.Phase != session.Connected || state.Active != nil {
-		s.peerUI.pendingFlash = nil
+	if state.Phase != session.Connected {
+		s.peerUI.flashed = nil
 	}
 	if state.Phase != session.Connected || state.RefreshError == "" {
 		if s.peerUI.refreshToastOpen {
@@ -71,279 +45,249 @@ func (s *Screen) syncPeerFeedback(c *ui.Context, state session.Snapshot) {
 	if state.RefreshErrorSeq != s.peerUI.seenRefreshErrSeq {
 		s.peerUI.seenRefreshErrSeq = state.RefreshErrorSeq
 		s.peerUI.refreshToastOpen = true
-		c.AddToast(ui.Toast{
-			ID:      peerRefreshErrorToastID,
-			Title:   state.RefreshError,
-			Type:    "error",
-			Timeout: 5 * time.Second,
-		})
+		c.AddToast(ui.Toast{ID: peerRefreshErrorToastID, Title: state.RefreshError, Type: "error", Timeout: 5 * time.Second})
 	}
 }
 
-func (s *Screen) peerListPulse(c *ui.Context, el ui.Element, active, interrupted bool) float32 {
-	if interrupted {
-		return el.Jump("peer-list-pulse", 0)
+func (s *Screen) nearby(c *ui.Context, state func() session.Snapshot) {
+	t, p := st.Palette, controlPalette
+	busy := func() bool {
+		v := state()
+		return v.RefreshingPeers() || v.Active != nil
 	}
-	var target float32
-	if active {
-		target = el.Loop(peerPulseLoopKey{s.peerUI.pulseRound}, 1100*time.Millisecond, ui.Bounce(ui.EaseInOut))
-	}
-	pulse := el.AnimateTo("peer-list-pulse", target, ui.Animation{
-		Duration:  180 * time.Millisecond,
-		Ease:      ui.EaseOut,
-		NonMotion: true,
-	})
-	if pulse > 0.005 && !c.Preferences().ReduceMotion {
-		el.Opacity(1 - 0.24*pulse)
-	}
-	return pulse
-}
-
-func (s *Screen) nearby(c *ui.Context, state session.Snapshot) {
-	t := c.Theme()
-	p := uiPalette(t)
-	pendingNames := make(map[[6]byte]bool, len(state.PendingNameMACs))
-	for _, mac := range state.PendingNameMACs {
-		pendingNames[mac] = true
-	}
-
-	refreshing := state.RefreshingPeers()
-	busy := refreshing || state.Active != nil
-	if len(state.Peers) != s.peerUI.lastCount {
-		s.peerUI.countDecreased = len(state.Peers) < s.peerUI.lastCount
-		s.peerUI.lastCount = len(state.Peers)
-	}
-
-	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "附近苹果设备").FontSize(12.5).FontWeight(600)
-		ui.Box(c).Height(18).Padding(0, 6).Center().Background(t.Surface).Border(1, t.Border).Radius(9).Children(func() {
-			ui.Textf(c, "%d 台", len(state.Peers)).FontSize(11).TextColor(t.TextMuted).FontFeatures("tnum").
-				ContentTransition(ui.ContentTransition{Numeric: true, Down: s.peerUI.countDecreased})
+	refreshing := func() bool { return state().RefreshingPeers() }
+	listRefresh := func() bool { return state().PeerRefresh == session.PeerRefreshList }
+	count := func() int { return len(state().Peers) }
+	buttonStyle := st.Of(st.Align(st.Center), st.Justify(st.Center), st.Radius(4), st.TextColor(t.TextMuted),
+		st.Hover(st.Background(p.Hover), st.TextColor(t.Text)), st.Pressed(st.Background(p.Pressed), st.TextColor(t.Text)))
+	ui.Row().Style(st.Width(st.Fill), st.Gap(6), st.Align(st.Center)).Children(func() {
+		ui.Text("附近苹果设备").Style(st.FontSize(12.5), st.FontWeight(600))
+		ui.Box().Style(st.Height(18), st.Padding(0, 6), st.Align(st.Center), st.Justify(st.Center),
+			st.Background(t.Surface), st.BorderWidth(1), st.BorderColor(t.Border), st.Radius(9)).Children(func() {
+			ui.Text(func() string { return fmt.Sprintf("%d 台", count()) }).Style(st.FontSize(11), st.TextColor(t.TextMuted), st.FontFeatures("tnum")).
+				ContentTransition(ui.ContentTransition{Numeric: true, Animation: ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut}})
 		})
-		ui.Spacer(c)
-		ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
-			refreshBtn := ui.ButtonBase(c.Key("refresh-peers")).
-				Label("刷新列表").
-				Tooltip("立即重新探测附近苹果设备").
-				Disabled(busy).
-				Busy(refreshing).
-				Height(22).Padding(0, 7).Radius(4).
-				Row().AlignItems(ui.Center).Gap(4)
-			fg := t.TextMuted
-			if !busy {
-				switch {
-				case refreshBtn.Pressed():
-					refreshBtn.Background(p.Pressed)
-					fg = t.Text
-				case refreshBtn.Hovered():
-					refreshBtn.Background(p.Hover)
-					fg = t.Text
-				}
-			}
-			refreshBtn.Children(func() {
-				if refreshing {
-					ui.Spinner(c).Size(11, 11).Label("正在刷新附近苹果设备")
-				} else {
-					ui.Icon(c, iconRefresh).Size(12, 12).TextColor(fg)
-				}
-				ui.Text(c, "刷新列表").FontSize(11.5).TextColor(fg)
+		ui.Spacer()
+		ui.Row().Style(st.Gap(2), st.Align(st.Center)).Children(func() {
+			ui.ButtonBase().Key("refresh-peers").Label("刷新列表").Tooltip("立即重新探测附近苹果设备").Disabled(busy).Busy(refreshing).
+				Style(buttonStyle, st.Height(22), st.Padding(0, 7), st.Direction(st.Horizontal), st.Gap(4)).
+				OnClick(func() { s.controller.RefreshPeers(false) }).Children(func() {
+				ui.Show(refreshing, func() { ui.Spinner().Style(st.Width(11), st.Height(11)).Label("正在刷新附近苹果设备") }, func() {
+					ui.Icon(iconRefresh).Style(st.Width(12), st.Height(12))
+				})
+				ui.Text("刷新列表").Style(st.FontSize(11.5))
 			})
-			if refreshBtn.Clicked() {
-				s.controller.RefreshPeers(false)
-			}
-
-			moreBtn := ui.ButtonBase(c.Key("refresh-more")).
-				Label("更多刷新选项").
-				Tooltip("更多刷新选项").
-				Disabled(busy).
-				Size(22, 22).Center().Radius(4)
-			moreFG := t.TextMuted
-			if !busy {
-				switch {
-				case moreBtn.Pressed():
-					moreBtn.Background(p.Pressed)
-					moreFG = t.Text
-				case moreBtn.Hovered():
-					moreBtn.Background(p.Hover)
-					moreFG = t.Text
-				}
-			}
-			moreBtn.Children(func() {
-				ui.Icon(c, iconChevronDown).Size(12, 12).TextColor(moreFG)
-			})
-			moreBtn.PopoverMenuButton(func(m *ui.Menu) {
-				if m.Item("更新名称").Subtitle("重新读取苹果设备名称").Chosen() {
-					s.controller.RefreshPeers(true)
-				}
-			}, ui.PopoverMenuButtonOptions{
-				At:   ui.AnchorBottomEnd,
-				Self: ui.AnchorTopEnd,
-			})
+			ui.ButtonBase().Key("refresh-more").Label("更多刷新选项").Tooltip("更多刷新选项").Disabled(busy).
+				Style(buttonStyle, st.Width(22), st.Height(22)).Children(func() {
+				ui.Icon(iconChevronDown).Style(st.Width(12), st.Height(12))
+			}).PopoverMenuButton(func(m *ui.Menu) {
+				m.Item("更新名称").Subtitle("重新读取苹果设备名称").OnClick(func() { s.controller.RefreshPeers(true) })
+			}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideBottom, Align: st.End}})
 		})
 	})
-
-	// Keep one persistent container across 0 <-> N peers so ElementTransition
-	// animates entering/exiting cleanly.
-	content := ui.Column(c.Key("peers-content")).FillWidth().
-		Busy(state.PeerRefresh == session.PeerRefreshList)
-	listPulse := s.peerListPulse(c, content, state.PeerRefresh == session.PeerRefreshList, state.Active != nil)
-	content.Children(func() {
-		if len(state.Peers) == 0 {
-			empty := ui.Column(c.Key("peers-empty")).FillWidth().Padding(10, 12).Gap(4).
-				Background(t.Surface).Border(1, t.Border).Radius(6).
-				Transition(peerEmptyTransition)
-			if listPulse > 0.01 {
-				empty.BorderColor(t.Border.Mix(t.Accent, 0.45*listPulse))
-			}
-			empty.Children(func() {
-				ui.Text(c, "暂无附近苹果设备").FontSize(13).FontWeight(600)
-				ui.Text(c, "请在苹果设备上开启 Wi-Fi 和蓝牙，并在隔空投送设置中允许被发现，然后点击“刷新列表”。").FontSize(12).TextColor(t.TextMuted)
-			})
-			return
+	pulse := ui.NewAnimated(0, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true})
+	ui.Watch(func() session.PeerRefreshKind {
+		v := state()
+		if v.Active != nil {
+			return session.PeerRefreshIdle
 		}
-		width, _ := c.Size()
-		cols := 2
-		if width < 395 || len(state.Peers) == 1 {
-			cols = 1
-		}
-		renderGrid := func() {
-			ui.Grid(c).Columns(cols).Gap(6).FillWidth().Children(func() {
-				for _, peer := range state.Peers {
-					s.peerRow(c.Key(net.HardwareAddr(peer.MAC[:]).String()), peer, state.Active != nil, pendingNames[peer.MAC], listPulse)
-				}
-			})
-		}
-		if (cols == 2 && len(state.Peers) > 4) || (cols == 1 && len(state.Peers) > 3) {
-			ui.Scroll(c.Key("peers-scroll")).FillWidth().Height(140).Children(renderGrid)
+		return v.PeerRefresh
+	}, func(kind, _ session.PeerRefreshKind) {
+		if kind == session.PeerRefreshList {
+			pulse.Play([]ui.Keyframe{{Value: 0}, {At: 1100 * time.Millisecond, Value: 1, Ease: ui.Bounce(ui.EaseInOut)}}, ui.KeyframeOptions{Repeat: ui.RepeatForever})
+		} else if ui.Untrack(state).Active != nil {
+			pulse.Jump(0)
 		} else {
-			renderGrid()
+			pulse.Set(0)
 		}
 	})
-	if len(state.Peers) == 0 {
-		return
-	}
-	hint := "将单个文件拖到苹果设备上即可发送。"
-	if state.Active != nil {
-		hint = "传输进行中，完成后可再发送。"
-	}
-	ui.Text(c, hint).TextColor(t.TextMuted).FontSize(11)
+	content := ui.Column().Key("peers-content").Busy(listRefresh).Style(st.Width(st.Fill), st.Opacity(func() float32 {
+		if c.Preferences().ReduceMotion || state().Active != nil {
+			return 1
+		}
+		return 1 - 0.24*pulse.Get()
+	}))
+	content.Children(func() {
+		ui.Show(func() bool { return count() == 0 }, func() {
+			ui.Column().Key("peers-empty").Style(st.Width(st.Fill), st.Padding(10, 12), st.Gap(4), st.Background(t.Surface), st.BorderWidth(1),
+				st.BorderColor(func() st.Color {
+					theme := c.Theme()
+					return theme.Border.Mix(theme.Accent, 0.45*pulse.Get())
+				}), st.Radius(6),
+				peerEmptyTransition, st.Enter(st.Opacity(0)), st.Exit(st.Opacity(0))).Children(func() {
+				ui.Text("暂无附近苹果设备").Style(st.FontSize(13), st.FontWeight(600))
+				ui.Text("请在苹果设备上开启 Wi-Fi 和蓝牙，并在隔空投送设置中允许被发现，然后点击“刷新列表”。").Style(st.FontSize(12), st.TextColor(t.TextMuted))
+			})
+		}, func() {
+			cols := func() int {
+				if c.Size().Get().Width < 395 || count() == 1 {
+					return 1
+				}
+				return 2
+			}
+			grid := func() {
+				ui.Box().Style(st.Columns(func() st.TrackList { return st.Repeat(cols(), st.Fr(1)) }), st.Gap(6), st.Width(st.Fill)).Children(func() {
+					ui.ForStore(func() []wire.Peer { return state().Peers }, func(peer wire.Peer) [6]byte { return peer.MAC }, func(peer *ui.Store[wire.Peer]) {
+						s.peerRow(c, peer, state, pulse)
+					})
+				})
+			}
+			ui.Show(func() bool { return (cols() == 2 && count() > 4) || (cols() == 1 && count() > 3) }, func() {
+				ui.ScrollView().Key("peers-scroll").Style(st.Width(st.Fill), st.Height(140)).Children(grid)
+			}, grid)
+		})
+	})
+	ui.Show(func() bool { return count() > 0 }, func() {
+		ui.Text(func() string {
+			if state().Active != nil {
+				return "传输进行中，完成后可再发送。"
+			}
+			return "将单个文件拖到苹果设备上即可发送。"
+		}).Style(st.TextColor(t.TextMuted), st.FontSize(11))
+	})
 }
 
 var fileOffer = transfer.DropOptions{Formats: []transfer.Format{transfer.FileList}, Operations: transfer.Copy}
 
-func (s *Screen) peerRow(c *ui.Context, peer wire.Peer, busy, pendingName bool, listPulse float32) {
-	t := c.Theme()
-	p := uiPalette(t)
-	row := ui.ButtonBase(c).Label("向 "+peer.DisplayName()+" 发文件").Disabled(busy).DimDisabled(false).Busy(pendingName).
-		Column().FillWidth().Gap(4).Padding(7, 9).Background(t.Surface).Border(1, t.Border).Radius(6).
-		Transition(peerRowTransition)
-
-	var flash float32
-	if busy {
-		row.Jump("peer-highlight", 0)
-	} else {
-		if s.peerUI.pendingFlash[peer.MAC] {
-			delete(s.peerUI.pendingFlash, peer.MAC)
-			row.Jump("peer-highlight", 1)
+func (s *Screen) peerRow(c *ui.Context, peer *ui.Store[wire.Peer], state func() session.Snapshot, pulse *ui.Animated) {
+	t, p := st.Palette, controlPalette
+	mac := peer.Peek().MAC
+	name := func() string { return peer.Get().DisplayName() }
+	busy := func() bool { return state().Active != nil }
+	pending := func() bool { return slices.Contains(state().PendingNameMACs, mac) }
+	dragging := ui.NewSignal(false)
+	flash := ui.NewAnimated(0, ui.Animation{Duration: 600 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true})
+	ui.Watch(func() uint64 {
+		v := state()
+		if v.Active != nil || !slices.Contains(v.HighlightedMACs, mac) {
+			return 0
 		}
-		flash = row.AnimateTo("peer-highlight", 0, ui.Animation{
-			Duration:  600 * time.Millisecond,
-			Ease:      ui.EaseOut,
-			NonMotion: true,
-		})
-	}
-
-	_, dataOver := ui.DataDragOver(row, fileOffer)
-	dragging := dataOver || row.FileDragOver()
-	switch {
-	case dragging:
-		row.BorderColor(t.Accent).Background(p.AccentSoft)
-	case flash > 0.01:
-		row.BorderColor(t.Border.Mix(t.Accent, flash)).Background(t.Surface.Mix(t.Accent, 0.12*flash))
-	case listPulse > 0.01:
-		row.BorderColor(t.Border.Mix(t.Accent, 0.35*listPulse))
-	case !busy && row.Pressed():
-		row.BorderColor(p.AccentBorder).Background(p.Hover)
-	case !busy && row.Hovered():
-		row.BorderColor(p.AccentBorder)
-	}
-
+		return v.PeerHighlightSeq
+	}, func(seq, _ uint64) {
+		if seq == 0 {
+			if ui.Untrack(busy) {
+				flash.Jump(0)
+			}
+			return
+		}
+		if s.peerUI.flashSeq != seq || s.peerUI.flashed == nil {
+			s.peerUI.flashSeq = seq
+			s.peerUI.flashed = make(map[[6]byte]bool)
+		}
+		if s.peerUI.flashed[mac] {
+			return
+		}
+		s.peerUI.flashed[mac] = true
+		flash.Jump(1)
+		flash.Set(0)
+	})
+	hover, press := ui.NewSignal(false), ui.NewSignal(false)
+	type rowColors struct{ border, background st.Color }
+	colors := ui.NewMemo(func() rowColors {
+		switch {
+		case dragging.Get():
+			return rowColors{t.Accent, p.AccentSoft}
+		case busy():
+			return rowColors{t.Border, t.Surface}
+		case flash.Get() > 0.01:
+			theme := c.Theme()
+			return rowColors{theme.Border.Mix(theme.Accent, flash.Get()), theme.Surface.Mix(theme.Accent, 0.12*flash.Get())}
+		case pulse.Get() > 0.01:
+			theme := c.Theme()
+			return rowColors{theme.Border.Mix(theme.Accent, 0.35*pulse.Get()), t.Surface}
+		case press.Get():
+			return rowColors{p.AccentBorder, p.Hover}
+		case hover.Get():
+			return rowColors{p.AccentBorder, t.Surface}
+		default:
+			return rowColors{t.Border, t.Surface}
+		}
+	})
+	row := ui.ButtonBase().Label(func() string { return "向 " + name() + " 发文件" }).Disabled(busy).DimDisabled(false).Busy(pending).
+		OnHover(hover.Set).OnPress(press.Set).
+		Style(st.Direction(st.Vertical), st.Width(st.Fill), st.Gap(4), st.Padding(7, 9), st.Radius(6),
+			st.Background(func() st.Color { return colors.Get().background }), st.BorderWidth(1),
+			st.BorderColor(func() st.Color { return colors.Get().border }), peerRowTransition,
+			st.Enter(st.Opacity(0), st.Y(-4)), st.Exit(st.Opacity(0), st.Y(-4), st.Collapse(true)))
 	row.Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-			signalMeter(c, peer.RSSI)
-			ui.Text(c, peer.DisplayName()).
-				FontSize(12.5).FontWeight(500).MaxLines(1).Grow(1).MinWidth(0).
-				Tooltip(peer.DisplayName()).
-				ContentTransition(ui.ContentTransition{Morph: true})
-			if pendingName {
-				ui.Spinner(c).Size(11, 11).Label("正在更新 " + peer.DisplayName() + " 的名称")
-			}
+		ui.Row().Style(st.Width(st.Fill), st.Align(st.Center), st.Gap(6)).Children(func() {
+			signalMeter(c, peer)
+			ui.Text(name).Style(st.FontSize(12.5), st.FontWeight(500), st.MaxLines(1), st.Grow(1), st.MinWidth(0)).Tooltip(name).
+				ContentTransition(ui.ContentTransition{Morph: true, Animation: ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut}})
+			ui.Show(pending, func() {
+				ui.Spinner().Style(st.Width(11), st.Height(11)).Label(func() string { return "正在更新 " + name() + " 的名称" })
+			})
 		})
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-			service := "尚未发现投送服务"
-			if peer.Flags&wire.LegacyAirDrop != 0 {
-				service = "隔空投送"
-			} else if peer.Flags&wire.Prepair != 0 {
-				service = "仅新协议广播"
-			}
-			ui.Text(c, service).FontSize(11).TextColor(t.TextMuted).Grow(1).MinWidth(0).MaxLines(1)
-			ui.Textf(c, "%d dBm", peer.RSSI).Font("Consolas").FontSize(11).TextColor(t.TextMuted)
-			sendColor := t.Accent
-			if busy {
-				sendColor = t.TextMuted
-			}
-			sendLabel := "发文件"
-			if dragging {
-				sendLabel = "松手发送"
-			}
-			ui.Text(c, sendLabel).FontSize(11).FontWeight(500).TextColor(sendColor)
+		ui.Row().Style(st.Width(st.Fill), st.Align(st.Center), st.Gap(6)).Children(func() {
+			ui.Text(func() string {
+				flags := peer.Get().Flags
+				switch {
+				case flags&wire.LegacyAirDrop != 0:
+					return "隔空投送"
+				case flags&wire.Prepair != 0:
+					return "仅新协议广播"
+				default:
+					return "尚未发现投送服务"
+				}
+			}).Style(st.FontSize(11), st.TextColor(t.TextMuted), st.Grow(1), st.MinWidth(0), st.MaxLines(1))
+			ui.Text(func() string { return fmt.Sprintf("%d dBm", peer.Get().RSSI) }).Style(st.Font("Consolas"), st.FontSize(11), st.TextColor(t.TextMuted))
+			ui.Text(func() string {
+				if dragging.Get() {
+					return "松手发送"
+				}
+				return "发文件"
+			}).Style(st.FontSize(11), st.FontWeight(500), st.TextColor(t.Accent), st.When(busy, st.TextColor(t.TextMuted)))
 		})
 	})
-
-	// Windows OLE and the host's plain file-drop events both carry all paths.
-	paths := row.DroppedFiles()
-	if dropped, ok := ui.DropData(row, fileOffer); ok {
-		files, err := dropped.Data.Files()
-		if err != nil {
-			s.notice = "无法读取拖入的文件，请重新选择"
-			return
-		}
-		paths = files
-	}
-	if len(paths) > 0 {
-		s.notice = ""
-		s.controller.SendFiles(peer, paths)
-	} else if row.Clicked() && s.Files != nil {
-		file, err := s.Files.PickFile()
-		if err != nil {
-			s.notice = "无法选择文件：" + err.Error()
-			return
-		}
-		if file != "" {
-			s.notice = ""
-			s.controller.SendFiles(peer, []string{file})
+	send := func(paths []string) {
+		if len(paths) > 0 {
+			s.setNotice("")
+			s.controller.SendFiles(peer.Peek(), paths)
 		}
 	}
+	row.OnFileDrop(send).OnFileDragOver(dragging.Set).OnDataDrop(fileOffer, func(drop transfer.Drop) {
+		files, err := drop.Data.Files()
+		if err != nil {
+			s.setNotice("无法读取拖入的文件，请重新选择")
+			return
+		}
+		send(files)
+	}).OnDataDragOver(func(_ transfer.Offer, over bool) { dragging.Set(over) }).OnClick(func() {
+		if s.Files == nil {
+			return
+		}
+		path, err := s.Files.PickFile()
+		if err != nil {
+			s.setNotice("无法选择文件：" + err.Error())
+			return
+		}
+		if path != "" {
+			send([]string{path})
+		}
+	})
 }
 
-func signalMeter(c *ui.Context, rssi int8) {
-	t := c.Theme()
-	p := uiPalette(t)
-	box := ui.Box(c).Size(16, 14).AccessHidden(true)
-	canvas := *ui.Local(box, "signal", func() *ui.Canvas { return ui.NewCanvas(32, 28) })
+func signalMeter(c *ui.Context, peer *ui.Store[wire.Peer]) {
+	t, p := st.Palette, controlPalette
+	box := ui.Box().Style(st.Width(16), st.Height(14)).AccessHidden(true)
+	canvas := ui.NewCanvas(32, 28)
+	ui.Effect(func() {
+		_ = peer.Get().RSSI
+		_ = c.Theme()
+		box.Repaint()
+	})
 	box.Draw(func(painter *ui.Painter, r ui.Rect) {
+		rssi := peer.Peek().RSSI
 		canvas.Draw(painter, func(cp *ui.Painter) {
 			for i, threshold := range [...]int8{-100, -80, -67, -55} {
 				color := p.BorderStrong
 				if rssi >= threshold {
 					color = t.Accent
 				}
-				height := float32(7 + 6*i)
-				cp.Fill(ui.Rect{X: float32(i * 8), Y: 26 - height, W: 5.5, H: height}, color, 1.5)
+				h := float32(7 + 6*i)
+				cp.Fill(ui.Rect{X: float32(i * 8), Y: 26 - h, W: 5.5, H: h}, color, 1.5)
 			}
 		})
 		painter.Image(canvas.Bitmap(), r, ui.Contain)
 	})
 }
-
-var _ = fmt.Sprintf

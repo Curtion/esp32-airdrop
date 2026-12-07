@@ -13,19 +13,19 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func waitBusy(t *testing.T, c *session.Controller, tt *ui.Tester, name string, want bool) {
+func waitBusy(t *testing.T, c *session.Controller, tt *windowTester, name string, want bool) {
 	t.Helper()
 	expiry := time.NewTimer(3 * time.Second)
 	defer expiry.Stop()
 	for {
-		tt.Frame()
-		if info, ok := tt.Access(name); ok && info.Busy == want {
+		tt.syncFrame()
+		if info, ok := tt.AccessNamed(name); ok && info.Busy == want {
 			return
 		}
 		select {
 		case <-c.Changes():
 		case <-expiry.C:
-			info, ok := tt.Access(name)
+			info, ok := tt.AccessNamed(name)
 			t.Fatalf("waiting for %q busy=%v, got ok=%v info=%+v", name, want, ok, info)
 		}
 	}
@@ -92,13 +92,13 @@ func TestRefreshEmptyListAndRequestNewNames(t *testing.T) {
 	}
 	// After ACK, the list refresh keeps spinning until the list changes or the window expires.
 	waitBusy(t, c, tt, "刷新列表", true)
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected active animation frames during list refresh")
 	}
-	if info, ok := tt.Access("刷新列表"); !ok || !info.Disabled {
+	if info, ok := tt.AccessNamed("刷新列表"); !ok || !info.Disabled {
 		t.Fatalf("expected 刷新列表 disabled during observation, got ok=%v info=%+v", ok, info)
 	}
-	if info, ok := tt.Access("更多刷新选项"); !ok || !info.Disabled {
+	if info, ok := tt.AccessNamed("更多刷新选项"); !ok || !info.Disabled {
 		t.Fatalf("expected 更多刷新选项 disabled during observation, got ok=%v info=%+v", ok, info)
 	}
 
@@ -120,7 +120,7 @@ func TestRefreshEmptyListAndRequestNewNames(t *testing.T) {
 	if err := tt.Click("更多刷新选项"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("更新名称"); err != nil {
+	if err := tt.Click("更新名称"); err != nil {
 		t.Fatal(err)
 	}
 	names := waitRefresh(t, b, 1)
@@ -132,7 +132,7 @@ func TestRefreshEmptyListAndRequestNewNames(t *testing.T) {
 	}
 	// Only the legacy AirDrop peer gets a per-row name spinner, not the PREPAIR-only peer.
 	waitBusy(t, c, tt, "向 Mac 发文件", true)
-	if info, ok := tt.Access("向 未命名苹果设备 (AB:CD) 发文件"); !ok || info.Busy {
+	if info, ok := tt.AccessNamed("向 未命名苹果设备 (AB:CD) 发文件"); !ok || info.Busy {
 		t.Fatalf("PREPAIR-only peer should not show a name lookup spinner: ok=%v info=%+v", ok, info)
 	}
 
@@ -145,16 +145,16 @@ func TestRefreshEmptyListAndRequestNewNames(t *testing.T) {
 	}
 	waitText(t, c, tt, newName)
 	waitBusy(t, c, tt, "刷新列表", false)
-	if info, ok := tt.Access("向 书房 Mac 发文件"); !ok || info.Busy {
+	if info, ok := tt.AccessNamed("向 书房 Mac 发文件"); !ok || info.Busy {
 		t.Fatalf("name spinner stayed visible after name updated: ok=%v info=%+v", ok, info)
 	}
 	// Highlight flash should still be animating right after update and settle after 600ms.
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("expected highlight transition animation after name update")
 	}
 	tt.Advance(700 * time.Millisecond)
-	tt.Frame()
-	if tt.FramePending() {
+	tt.syncFrame()
+	if tt.FrameRequested() {
 		t.Fatal("highlight animation did not settle after 700ms")
 	}
 }
@@ -191,7 +191,7 @@ func TestRefreshErrorsShowToastPreserveNearbyDevicesAndAllowRetry(t *testing.T) 
 	if err := tt.Click("更多刷新选项"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("更新名称"); err != nil {
+	if err := tt.Click("更新名称"); err != nil {
 		t.Fatal(err)
 	}
 	names := waitRefresh(t, b, 1)
@@ -224,7 +224,7 @@ func TestManualRefreshHighlightsUpdatedRowBorderAndAllowsEmptyNameRefresh(t *tes
 	if err := tt.Click("更多刷新选项"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("更新名称"); err != nil {
+	if err := tt.Click("更新名称"); err != nil {
 		t.Fatal(err)
 	}
 	req := waitRefresh(t, b, 1)
@@ -242,9 +242,11 @@ func TestManualRefreshHighlightsUpdatedRowBorderAndAllowsEmptyNameRefresh(t *tes
 	waitText(t, c, tt, name)
 	waitBusy(t, c, tt, "刷新列表", false)
 
+	// Keep the pointer off the row so the hover border does not mask the flash.
+	tt.MoveTo(ui.Point{})
 	// Advance past the 220ms row enter transition while still inside the 600ms highlight flash.
 	tt.Advance(250 * time.Millisecond)
-	tt.Frame()
+	tt.syncFrame()
 	row, ok := tt.Find("向 书房 Mac 发文件")
 	if !ok || row.W == 0 || row.H == 0 {
 		t.Fatalf("missing peer row bounds: ok=%v rect=%v", ok, row)
@@ -257,7 +259,7 @@ func TestManualRefreshHighlightsUpdatedRowBorderAndAllowsEmptyNameRefresh(t *tes
 
 	// After the 600ms flash finishes, border settles back to normal hairline.
 	tt.Advance(500 * time.Millisecond)
-	tt.Frame()
+	tt.syncFrame()
 	settled := tt.Image().RGBAAt(int(row.X), int(row.Y+row.H/2))
 	if settled != normalBorder {
 		t.Fatalf("border did not settle back to normal hairline: got %v want %v", settled, normalBorder)
@@ -267,7 +269,7 @@ func TestManualRefreshHighlightsUpdatedRowBorderAndAllowsEmptyNameRefresh(t *tes
 	if err := tt.Click("更多刷新选项"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("更新名称"); err != nil {
+	if err := tt.Click("更新名称"); err != nil {
 		t.Fatal(err)
 	}
 	req = waitRefresh(t, b, 1)

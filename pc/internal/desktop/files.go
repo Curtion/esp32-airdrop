@@ -4,6 +4,7 @@ import (
 	"os"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -43,11 +44,11 @@ func (s *Screen) OpenSaveDirectory() {
 		return
 	}
 	if err := os.MkdirAll(path, 0700); err != nil {
-		s.notice = "无法创建保存目录：" + err.Error()
+		s.setNotice("无法创建保存目录：" + err.Error())
 		return
 	}
 	if err := s.Files.OpenPath(path); err != nil {
-		s.notice = "无法打开保存目录：" + err.Error()
+		s.setNotice("无法打开保存目录：" + err.Error())
 	}
 }
 
@@ -57,7 +58,7 @@ func (s *Screen) changeDirectory(path string) {
 	}
 	selected, err := s.Files.PickDirectory(path)
 	if err != nil {
-		s.notice = "无法选择保存目录：" + err.Error()
+		s.setNotice("无法选择保存目录：" + err.Error())
 		return
 	}
 	if selected != "" {
@@ -65,18 +66,14 @@ func (s *Screen) changeDirectory(path string) {
 	}
 }
 
-func (s *Screen) directoryBar(c *ui.Context, path string) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Height(32).AlignItems(ui.Center).Padding(0, 12).Gap(6).
-		Background(t.Surface).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-		ui.Icon(c, iconFolder).Size(13, 13).TextColor(t.TextMuted)
-		ui.Text(c, "保存目录").FontSize(11.5).TextColor(t.TextMuted)
-		ui.Text(c, path).FontSize(11.5).TextColor(t.Text).Grow(1).MinWidth(0).MaxLines(1).TruncateStart().Tooltip(path)
-		if ghostButton(c.Key("open-dir"), "打开", path == "").Clicked() {
-			s.OpenSaveDirectory()
-		}
-		if ghostButton(c.Key("change-dir"), "更改", false).Clicked() {
-			s.changeDirectory(path)
-		}
+func (s *Screen) directoryBar() {
+	path := func() string { return s.state.Get().SaveDir }
+	ui.Row().Style(style.Width(style.Fill), style.Height(32), style.Align(style.Center), style.Padding(0, 12), style.Gap(6),
+		style.Background(style.Palette.Surface), style.BorderColor(style.Palette.Border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+		ui.Icon(iconFolder).Style(style.Width(13), style.Height(13), style.TextColor(style.Palette.TextMuted))
+		ui.Text("保存目录").Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted))
+		ui.Text(path).Style(style.FontSize(11.5), style.Grow(1), style.MinWidth(0), style.MaxLines(1)).TruncateStart().Tooltip(path)
+		ghostButton("打开").Key("open-dir").Disabled(func() bool { return path() == "" }).OnClick(s.OpenSaveDirectory)
+		ghostButton("更改").Key("change-dir").OnClick(func() { s.changeDirectory(path()) })
 	})
 }

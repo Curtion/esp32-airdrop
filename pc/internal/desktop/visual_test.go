@@ -19,6 +19,7 @@ import (
 	"github.com/Curtion/esp32-airdrop/pc/internal/session"
 	"github.com/Curtion/esp32-airdrop/pc/internal/simulator"
 	"github.com/Curtion/esp32-airdrop/pc/internal/wire"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -73,8 +74,7 @@ func captureWindowState(t *testing.T, state string) {
 	synctest.Wait()
 	main := desktop.New(c)
 	desktop.NewResident(main, &residentShell{}).Start()
-	view := main.View
-	tt := ui.NewTester(view, 460, 680)
+	tt := newWindowTester(main, 460, 680)
 	sizes := []image.Point{{X: 460, Y: 680}, {X: 360, Y: 440}}
 	switch state {
 	case "absent":
@@ -93,7 +93,7 @@ func captureWindowState(t *testing.T, state string) {
 		synctest.Wait()
 		waitText(t, c, tt, name, "未命名苹果设备 (AB:CD)")
 		tt.Advance(300 * time.Millisecond)
-		tt.Frame()
+		tt.syncFrame()
 		switch state {
 		case "send", "receive":
 			visualTransfer(t, c, tt, bridge, state == "send")
@@ -111,8 +111,8 @@ func captureWindowState(t *testing.T, state string) {
 			emitLog(t, bridge, byte(wire.LevelDebug), 2, 3_722_250, "收到 _airdrop._tcp 服务广播")
 			emitLog(t, bridge, byte(wire.LevelDebug), 5, 3_723_456, "已发送统计快照")
 			synctest.Wait()
-			view = desktop.NewDiagnostics(c, func(string) error { return nil }, func() (string, error) { return "", nil }).View
-			tt = ui.NewTester(view, sizes[0].X, sizes[0].Y)
+			view := desktop.NewDiagnostics(c, func(string) error { return nil }, func() (string, error) { return "", nil })
+			tt = newWindowTester(view, sizes[0].X, sizes[0].Y)
 			waitText(t, c, tt, "日志级别 · DEBUG", "已发送统计快照", "53.2 °C")
 		}
 	}
@@ -120,12 +120,12 @@ func captureWindowState(t *testing.T, state string) {
 	for _, theme := range []string{"light", "dark"} {
 		c.SetTheme(theme)
 		synctest.Wait()
-		tt.Frame()
+		tt.syncFrame()
 		if state == "busy" && !tt.HasText("端口 COM9 正被其他程序占用，释放后点击重试") {
 			t.Fatalf("存储主题后，占用的端口和恢复步骤消失：%v", tt.Texts())
 		}
 		for i, size := range sizes {
-			tt.SetSize(size.X, size.Y)
+			tt.Resize(float32(size.X), float32(size.Y))
 			if state == "peers" {
 				checkBridgeName(t, tt)
 			}
@@ -134,7 +134,7 @@ func captureWindowState(t *testing.T, state string) {
 				if state == "receive" && scale == 1 {
 					checkTextContrast(t, tt, "书房 Mac mini")
 				}
-				bitmap := renderWindowState(t, view, tt, state, theme, size, scale)
+				bitmap := renderWindowState(t, tt, state, theme, size, scale)
 				if output := os.Getenv("AIRDROP_VISUAL_DIR"); output != "" {
 					group := []string{"default", "minimum"}[i]
 					saveVisualPNG(t, filepath.Join(output, group, fmt.Sprintf("%s-%g", theme, scale), state+".png"), bitmap)
@@ -142,29 +142,30 @@ func captureWindowState(t *testing.T, state string) {
 			}
 		}
 	}
+	for _, warnings := range [][]string{tt.Untracked(), tt.OwnedWrites(), tt.StaticEffects(), tt.StoreWrites()} {
+		for _, warning := range warnings {
+			t.Errorf("MyGo reactive diagnostics in %s: %s", state, warning)
+		}
+	}
 }
 
-func checkBridgeName(t *testing.T, tt *ui.Tester) {
+func checkBridgeName(t *testing.T, tt *windowTester) {
 	t.Helper()
 	const name = "ESP32-C5 桥接器"
-	var required float32
-	ui.Render(func(c *ui.Context) {
-		required, _ = c.MeasureText(1000, ui.Span{Text: name, Font: "Segoe UI, Microsoft YaHei UI", Size: 14, Weight: 600})
-	}, 300, 40, 1)
+	font := style.Of(style.Font("Segoe UI, Microsoft YaHei UI"), style.FontSize(14), style.FontWeight(600))
+	required := ui.ShapeRichText([]ui.Span{{Text: name}}, font, 1000).Width
 	r, ok := tt.Find(name)
 	if !ok || r.W+1 < required {
 		t.Fatalf("桥接器名称仅有 %.1f DIP，需要 %.1f", r.W, required)
 	}
 }
 
-func renderWindowState(t *testing.T, view func(*ui.Context), tt *ui.Tester, state, theme string, size image.Point, scale float32) *image.RGBA {
+func renderWindowState(t *testing.T, tt *windowTester, state, theme string, size image.Point, scale float32) *image.RGBA {
 	t.Helper()
 	var bitmap *image.RGBA
 	if state == "drag" {
-		// Render creates a fresh Tester. Keep the drag on the same offscreen
-		// surface that received the event until we have captured its image.
 		target, ok := tt.Find("向 书房 Mac mini 发文件")
-		if !ok || !tt.DragFiles(target.X+target.W/2, target.Y+target.H/2) {
+		if !ok || !tt.DragFiles(ui.Point{X: target.X + target.W/2, Y: target.Y + target.H/2}) {
 			t.Fatal("cannot hover the file over the peer")
 		}
 		if over, _ := tt.Find("向 书房 Mac mini 发文件"); over != target {
@@ -180,7 +181,7 @@ func renderWindowState(t *testing.T, view func(*ui.Context), tt *ui.Tester, stat
 		}
 		tt.DragFilesOut()
 	} else {
-		bitmap = ui.Render(view, size.X, size.Y, scale)
+		bitmap = tt.Image()
 	}
 	if want := image.Pt(int(float32(size.X)*scale), int(float32(size.Y)*scale)); bitmap.Bounds().Size() != want {
 		t.Fatalf("%s at %g×: got %v, want %v", state, scale, bitmap.Bounds().Size(), want)

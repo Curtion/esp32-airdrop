@@ -32,7 +32,7 @@ func TestPickerAndDropUseTheSelectedPeer(t *testing.T) {
 			defer func() { cancel(); <-done }()
 			s := desktop.New(c)
 			s.Files = &fileShell{next: path}
-			tt := ui.NewTester(s.View, 460, 680)
+			tt := newWindowTester(s, 460, 680)
 			waitText(t, c, tt, "已同步")
 			err := b.Emit(wire.Frame{Type: wire.PeerList, Payload: append([]byte{1, 1, 2, 3, 4, 5, 6, 205, 1, 3}, "Mac"...)})
 			if err != nil {
@@ -49,7 +49,7 @@ func TestPickerAndDropUseTheSelectedPeer(t *testing.T) {
 				}
 			} else {
 				x, y := row.X+row.W/2, row.Y+row.H/2
-				if !tt.DragFiles(x, y) || !tt.DropFiles(x, y, path) {
+				if !tt.DragFiles(ui.Point{X: x, Y: y}) || !tt.DropFiles(ui.Point{X: x, Y: y}, path) {
 					t.Fatal("设备行没有接收文件拖放")
 				}
 			}
@@ -88,7 +88,7 @@ func TestDroppedMultipleFilesAndDirectoryShowReason(t *testing.T) {
 		{[]string{dir}, "文件夹"},
 	} {
 		row, ok := tt.Find("向 Mac 发文件")
-		if !ok || !tt.DropFiles(row.X+row.W/2, row.Y+row.H/2, tc.paths...) {
+		if !ok || !tt.DropFiles(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2}, tc.paths...) {
 			t.Fatal("设备行没有接收拖放")
 		}
 		waitText(t, c, tt, tc.hint, "收起")
@@ -101,7 +101,7 @@ func TestDroppedMultipleFilesAndDirectoryShowReason(t *testing.T) {
 				t.Fatal("反馈横幅未关闭")
 			}
 			time.Sleep(time.Millisecond)
-			tt.Frame()
+			tt.syncFrame()
 		}
 	}
 	for _, f := range b.Received() {

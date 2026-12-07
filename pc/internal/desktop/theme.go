@@ -1,49 +1,52 @@
 package desktop
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 // palette holds extended surface and semantic colors derived from Palette B
 // ("Porcelain & Mineral Teal") for compact desktop controls.
 type palette struct {
-	SurfaceAlt   ui.Color
-	BorderStrong ui.Color
-	AccentSoft   ui.Color
-	AccentBorder ui.Color
-	SuccessSoft  ui.Color
-	DangerSoft   ui.Color
-	Hover        ui.Color
-	Pressed      ui.Color
+	SurfaceAlt   s.Color
+	BorderStrong s.Color
+	AccentSoft   s.Color
+	AccentBorder s.Color
+	SuccessSoft  s.Color
+	DangerSoft   s.Color
+	Hover        s.Color
+	Pressed      s.Color
 }
 
 func hardwareTheme(dark bool) *ui.Theme {
 	t := ui.LightTheme()
 	if dark {
 		t = ui.DarkTheme()
-		t.Background = ui.Hex("#141618")
-		t.Surface = ui.Hex("#1C1F22")
-		t.Border = ui.Hex("#2B3036")
-		t.Text = ui.Hex("#EEF2F4")
-		t.TextMuted = ui.Hex("#8B95A0")
-		t.Accent = ui.Hex("#38BDB2")
-		t.Success = ui.Hex("#34D399")
-		t.Warning = ui.Hex("#FBBF24")
-		t.Danger = ui.Hex("#F87171")
+		t.Background = s.Hex("#141618")
+		t.Surface = s.Hex("#1C1F22")
+		t.Border = s.Hex("#2B3036")
+		t.Text = s.Hex("#EEF2F4")
+		t.TextMuted = s.Hex("#8B95A0")
+		t.Accent = s.Hex("#38BDB2")
+		t.Success = s.Hex("#34D399")
+		t.Warning = s.Hex("#FBBF24")
+		t.Danger = s.Hex("#F87171")
 	} else {
-		t.Background = ui.Hex("#F4F5F6")
-		t.Surface = ui.Hex("#FFFFFF")
-		t.Border = ui.Hex("#E1E5E9")
-		t.Text = ui.Hex("#171C21")
-		t.TextMuted = ui.Hex("#646F7B")
-		t.Accent = ui.Hex("#0F766E")
-		t.Success = ui.Hex("#15803D")
-		t.Warning = ui.Hex("#B45309")
-		t.Danger = ui.Hex("#BE2626")
+		t.Background = s.Hex("#F4F5F6")
+		t.Surface = s.Hex("#FFFFFF")
+		t.Border = s.Hex("#E1E5E9")
+		t.Text = s.Hex("#171C21")
+		t.TextMuted = s.Hex("#646F7B")
+		t.Accent = s.Hex("#0F766E")
+		t.Success = s.Hex("#15803D")
+		t.Warning = s.Hex("#B45309")
+		t.Danger = s.Hex("#BE2626")
 	}
 	t = t.WithAccent(t.Accent)
 	if dark {
-		t.AccentText = ui.Hex("#0C1716")
+		t.AccentText = s.Hex("#0C1716")
 	} else {
-		t.AccentText = ui.Hex("#FFFFFF")
+		t.AccentText = s.Hex("#FFFFFF")
 	}
 	t.Focus = t.Accent
 	t.SurfaceHover = t.Surface.Mix(t.Text, 0.05)
@@ -58,8 +61,8 @@ func hardwareTheme(dark bool) *ui.Theme {
 func uiPalette(t *ui.Theme) palette {
 	if t.Dark {
 		return palette{
-			SurfaceAlt:   ui.Hex("#25292E"),
-			BorderStrong: ui.Hex("#373D45"),
+			SurfaceAlt:   s.Hex("#25292E"),
+			BorderStrong: s.Hex("#373D45"),
 			AccentSoft:   t.Accent.Mix(t.Surface, 0.85),
 			AccentBorder: t.Accent.Mix(t.Border, 0.45),
 			SuccessSoft:  t.Success.Mix(t.Surface, 0.86),
@@ -69,9 +72,9 @@ func uiPalette(t *ui.Theme) palette {
 		}
 	}
 	return palette{
-		SurfaceAlt:   ui.Hex("#E9ECEF"),
-		BorderStrong: ui.Hex("#CDD4DC"),
-		AccentSoft:   ui.Hex("#E6F4F2"),
+		SurfaceAlt:   s.Hex("#E9ECEF"),
+		BorderStrong: s.Hex("#CDD4DC"),
+		AccentSoft:   s.Hex("#E6F4F2"),
 		AccentBorder: t.Accent.Mix(t.Border, 0.50),
 		SuccessSoft:  t.Success.Mix(t.Surface, 0.90),
 		DangerSoft:   t.Danger.Mix(t.Surface, 0.91),
@@ -88,88 +91,63 @@ var (
 	iconFolder      = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.3 1.5h5.1A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"/></svg>`))
 )
 
-func iconButton(c *ui.Context, icon *ui.SVG, label, tip string) ui.Element {
-	t := c.Theme()
-	p := uiPalette(t)
-	b := ui.ButtonBase(c).Label(label).Tooltip(tip).Size(26, 26).Center().Radius(5)
-	fg := t.TextMuted
-	switch {
-	case b.Pressed():
-		b.Background(p.Pressed)
-		fg = t.Text
-	case b.Hovered():
-		b.Background(p.Hover)
-		fg = t.Text
+// These colors follow the window theme, including changes made with an open dialog.
+var controlPalette = func() palette {
+	light, dark := uiPalette(hardwareTheme(false)), uiPalette(hardwareTheme(true))
+	return palette{
+		SurfaceAlt:   s.LightDark(light.SurfaceAlt, dark.SurfaceAlt),
+		BorderStrong: s.LightDark(light.BorderStrong, dark.BorderStrong),
+		AccentSoft:   s.LightDark(light.AccentSoft, dark.AccentSoft),
+		AccentBorder: s.LightDark(light.AccentBorder, dark.AccentBorder),
+		SuccessSoft:  s.LightDark(light.SuccessSoft, dark.SuccessSoft),
+		DangerSoft:   s.LightDark(light.DangerSoft, dark.DangerSoft),
+		Hover:        s.LightDark(light.Hover, dark.Hover),
+		Pressed:      s.LightDark(light.Pressed, dark.Pressed),
 	}
-	b.Children(func() {
-		ui.Icon(c, icon).Size(14, 14).TextColor(fg)
-	})
-	return b
+}()
+
+func iconButton(icon *ui.SVG, label, tip string) ui.Element {
+	return ui.ButtonBase().Label(label).Tooltip(tip).Style(
+		s.Width(26), s.Height(26), s.Align(s.Center), s.Justify(s.Center), s.Radius(5), s.TextColor(s.Palette.TextMuted),
+		s.Hover(s.Background(controlPalette.Hover), s.TextColor(s.Palette.Text)),
+		s.Pressed(s.Background(controlPalette.Pressed), s.TextColor(s.Palette.Text)),
+	).Children(func() { ui.Icon(icon).Style(s.Width(14), s.Height(14)) })
 }
 
-func ghostButton(c *ui.Context, text string, disabled bool) ui.Element {
-	t := c.Theme()
-	p := uiPalette(t)
-	b := ui.ButtonBase(c).Label(text).Disabled(disabled).Height(22).Padding(0, 7).Center().Radius(4)
-	fg := t.TextMuted
-	if !disabled {
-		switch {
-		case b.Pressed():
-			b.Background(p.Pressed)
-			fg = t.Text
-		case b.Hovered():
-			b.Background(p.Hover)
-			fg = t.Text
-		}
-	}
-	b.Children(func() {
-		ui.Text(c, text).FontSize(11.5).TextColor(fg)
-	})
-	return b
+func ghostButton(text string) ui.Element {
+	return ui.ButtonBase().Label(text).Style(
+		s.Height(22), s.Padding(0, 7), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.TextColor(s.Palette.TextMuted),
+		s.Hover(s.Background(controlPalette.Hover), s.TextColor(s.Palette.Text)),
+		s.Pressed(s.Background(controlPalette.Pressed), s.TextColor(s.Palette.Text)),
+	).Children(func() { ui.Text(text).Style(s.FontSize(11.5)) })
 }
 
-func compactActionButton(c *ui.Context, text string, primary, disabled bool) ui.Element {
-	t := c.Theme()
-	p := uiPalette(t)
-	b := ui.ButtonBase(c).Label(text).Disabled(disabled).Height(24).Padding(0, 10).Center().Radius(5)
-	fg := t.Text
+func compactActionButton(text string, primary, disabled bool) ui.Element {
+	c := ui.Current()
+	button := ui.ButtonBase().Label(text).Disabled(disabled).Style(
+		s.Height(24), s.Padding(0, 10), s.Align(s.Center), s.Justify(s.Center), s.Radius(5), s.BorderWidth(1),
+	)
 	if primary {
-		bg := t.Accent
-		if !disabled {
-			switch {
-			case b.Pressed():
-				bg = t.AccentPressed
-			case b.Hovered():
-				bg = t.AccentHover
-			}
-		}
-		b.Background(bg).Border(1, bg)
-		fg = t.AccentText
+		button.Style(s.Background(s.Palette.Accent), s.BorderColor(s.Palette.Accent), s.TextColor(s.Palette.AccentText),
+			s.Hover(s.Background(s.Palette.AccentHover), s.BorderColor(s.Palette.AccentHover)),
+			s.Pressed(s.Background(s.Palette.AccentPressed), s.BorderColor(s.Palette.AccentPressed)))
 	} else {
-		bg := p.SurfaceAlt
-		if !disabled {
-			switch {
-			case b.Pressed():
-				bg = p.Pressed
-			case b.Hovered():
-				bg = p.Hover
-			}
-		}
-		b.Background(bg).Border(1, p.BorderStrong)
+		button.Style(s.Background(controlPalette.SurfaceAlt), s.BorderColor(controlPalette.BorderStrong),
+			s.Hover(s.Background(controlPalette.Hover)), s.Pressed(s.Background(controlPalette.Pressed)))
 	}
-	b.Children(func() {
-		w := 500
-		if primary && t.Dark {
-			w = 600
-		}
-		ui.Text(c, text).FontSize(11.5).FontWeight(w).TextColor(fg)
+	return button.Children(func() {
+		ui.Text(text).Style(s.FontSize(11.5), s.FontWeight(func() s.Weight {
+			if primary && c.Theme().Dark {
+				return 600
+			}
+			return 500
+		}))
 	})
-	return b
 }
 
-func countBadge(c *ui.Context, text string) ui.Element {
-	t := c.Theme()
-	return ui.Box(c).Height(18).Padding(0, 6).Center().Background(t.Surface).Border(1, t.Border).Radius(9).Children(func() {
-		ui.Text(c, text).FontSize(11).TextColor(t.TextMuted).FontFeatures("tnum")
+func countBadge[V ui.StringValue](text V) ui.Element {
+	return ui.Box().Style(s.Height(18), s.Padding(0, 6), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(9)).Children(func() {
+		ui.Text(text).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.FontFeatures("tnum"))
 	})
 }

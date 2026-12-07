@@ -13,22 +13,47 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func startDisplay(t *testing.T, ports *simulator.Transport) (*session.Controller, *ui.Tester) {
+type windowTester struct {
+	*ui.Tester
+	postSync func()
+}
+
+// syncFrame delivers a controller update on the window's UI thread, as the
+// production window does after receiving a change from the session.
+func (w *windowTester) syncFrame() {
+	w.postSync()
+	w.Frame()
+}
+
+func newWindowTester(view interface {
+	View()
+	Sync()
+}, width, height int) *windowTester {
+	w := &windowTester{}
+	w.Tester = ui.NewTester(func() {
+		ctx := ui.Current()
+		w.postSync = func() { ctx.Post(view.Sync) }
+		view.View()
+	}, float32(width), float32(height))
+	return w
+}
+
+func startDisplay(t *testing.T, ports *simulator.Transport) (*session.Controller, *windowTester) {
 	t.Helper()
 	c := session.New(ports, t.TempDir())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); c.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	return c, ui.NewTester(desktop.New(c).View, 460, 680)
+	return c, newWindowTester(desktop.New(c), 460, 680)
 }
 
-func waitText(t *testing.T, c *session.Controller, tt *ui.Tester, texts ...string) {
+func waitText(t *testing.T, c *session.Controller, tt *windowTester, texts ...string) {
 	t.Helper()
 	expiry := time.NewTimer(3 * time.Second)
 	defer expiry.Stop()
 	for {
-		tt.Frame()
+		tt.syncFrame()
 		found := true
 		for _, text := range texts {
 			found = found && tt.HasText(text)

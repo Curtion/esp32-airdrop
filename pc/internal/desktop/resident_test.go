@@ -17,7 +17,6 @@ import (
 	"github.com/Curtion/esp32-airdrop/pc/internal/session"
 	"github.com/Curtion/esp32-airdrop/pc/internal/simulator"
 	"github.com/Curtion/esp32-airdrop/pc/internal/wire"
-	"github.com/egoist/mygo/ui"
 )
 
 type residentShell struct {
@@ -57,7 +56,7 @@ func TestLoginLaunchKeepsSessionHiddenAndTrayQuitWaitsForConfirmedAbort(t *testi
 	shell := &residentShell{loginLaunch: true}
 	resident := desktop.NewResident(screen, shell)
 	resident.Start()
-	tt := ui.NewTester(screen.View, 460, 680)
+	tt := newWindowTester(screen, 460, 680)
 	waitText(t, c, tt, "已同步")
 	resident.Sync()
 	if shell.visible || shell.tray.Connection != "断开桥接器" {
@@ -87,7 +86,7 @@ func TestLoginLaunchKeepsSessionHiddenAndTrayQuitWaitsForConfirmedAbort(t *testi
 	}
 	waitText(t, c, tt, "正在接收")
 	resident.RequestQuit()
-	tt.Frame()
+	tt.syncFrame()
 	if !shell.visible || shell.quit || !tt.HasText("中止并退出") {
 		t.Fatal("退出必须先唤出确认框", tt.Texts())
 	}
@@ -98,7 +97,7 @@ func TestLoginLaunchKeepsSessionHiddenAndTrayQuitWaitsForConfirmedAbort(t *testi
 		t.Fatal("取消退出应维持会话")
 	}
 	resident.RequestQuit()
-	tt.Frame()
+	tt.syncFrame()
 	if err := tt.Click("中止并退出"); err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +142,7 @@ func TestHiddenReceivesNotifyEveryOutcomeAndOpenThePublishedFile(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); c.Run(ctx) }()
 	defer func() { stop(); <-done }()
-	tt := ui.NewTester(screen.View, 460, 680)
+	tt := newWindowTester(screen, 460, 680)
 	waitText(t, c, tt, "已同步")
 	dir := t.TempDir()
 	c.ChangeSaveDir(dir)
@@ -234,7 +233,7 @@ func TestQuitConfirmationDoesNotAbortAReplacementReceiveWithTheSameWireID(t *tes
 	done := make(chan struct{})
 	go func() { defer close(done); c.Run(ctx) }()
 	defer func() { stop(); <-done }()
-	tt := ui.NewTester(screen.View, 460, 680)
+	tt := newWindowTester(screen, 460, 680)
 	resident.Start()
 	waitText(t, c, tt, "已同步")
 	const id = 0x80000001
@@ -252,7 +251,7 @@ func TestQuitConfirmationDoesNotAbortAReplacementReceiveWithTheSameWireID(t *tes
 		t.Fatal(err)
 	}
 	resident.RequestQuit()
-	tt.Frame()
+	tt.syncFrame()
 	if tt.HasText("外观主题") {
 		t.Fatal("退出确认不能被设置遮挡")
 	}
@@ -266,7 +265,7 @@ func TestQuitConfirmationDoesNotAbortAReplacementReceiveWithTheSameWireID(t *tes
 	deadline := time.After(2 * time.Second)
 	for {
 		resident.Sync()
-		tt.Frame()
+		tt.syncFrame()
 		if shell.quit {
 			t.Fatal("上一次传输的确认中止了新的传输")
 		}
@@ -300,7 +299,7 @@ func TestTrayQuitAbortsSendingBeforeGoodbye(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); c.Run(ctx) }()
 	defer func() { stop(); <-done }()
-	tt := ui.NewTester(screen.View, 460, 680)
+	tt := newWindowTester(screen, 460, 680)
 	resident.Start()
 	waitText(t, c, tt, "已同步")
 	if err := b.Emit(wire.Frame{Type: wire.PeerList, Payload: append([]byte{1, 1, 2, 3, 4, 5, 6, 205, 1, 3}, "Mac"...)}); err != nil {

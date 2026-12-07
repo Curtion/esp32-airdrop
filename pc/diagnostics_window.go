@@ -10,15 +10,20 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Creation and destruction run on the UI thread. The session reader only
-// needs the current window to request a coalesced redraw.
 type diagnosticsWindow struct {
-	current    atomic.Pointer[mygo.Window]
+	current    atomic.Pointer[openDiagnostics]
 	controller *session.Controller
 }
 
+type openDiagnostics struct {
+	window  *mygo.Window
+	view    *desktop.Diagnostics
+	pending atomic.Bool
+}
+
 func (d *diagnosticsWindow) show() {
-	if w := d.current.Load(); w != nil {
+	if current := d.current.Load(); current != nil {
+		w := current.window
 		if w.IsMinimized() {
 			w.Restore()
 		}
@@ -39,16 +44,25 @@ func (d *diagnosticsWindow) show() {
 		Title: "桥接器诊断", Width: 760, Height: 540, MinWidth: 680, MinHeight: 460,
 		Content: ui.View(view.View),
 	})
-	d.current.Store(w)
+	current := &openDiagnostics{window: w, view: view}
+	d.current.Store(current)
 	d.controller.SetDiagnosticsOpen(true)
 	w.OnClosed(func() {
-		d.current.Store(nil)
-		d.controller.SetDiagnosticsOpen(false)
+		if d.current.CompareAndSwap(current, nil) {
+			d.controller.SetDiagnosticsOpen(false)
+		}
 	})
 }
 
 func (d *diagnosticsWindow) invalidate() {
-	if w := d.current.Load(); w != nil {
-		w.Invalidate()
+	current := d.current.Load()
+	if current == nil || !current.pending.CompareAndSwap(false, true) {
+		return
 	}
+	current.window.Update(func() {
+		current.pending.Store(false)
+		if d.current.Load() == current {
+			current.view.Sync()
+		}
+	})
 }

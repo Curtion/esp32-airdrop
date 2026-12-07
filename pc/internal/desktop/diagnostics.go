@@ -10,117 +10,155 @@ import (
 
 	"github.com/Curtion/esp32-airdrop/pc/internal/session"
 	"github.com/Curtion/esp32-airdrop/pc/internal/wire"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // Diagnostics displays the current session in its own window.
 type Diagnostics struct {
-	controller  *session.Controller
-	copyText    func(string) error
-	saveLog     func() (string, error)
-	light, dark *ui.Theme
-	filter      int // -1 shows every module
-	list        ui.ListState
-	feedback    string
+	controller *session.Controller
+	copyText   func(string) error
+	saveLog    func() (string, error)
+	state      *ui.Signal[diagnosticSnapshot]
+	logs       *ui.Signal[[]wire.LogEntry]
+}
+
+type diagnosticSnapshot struct {
+	connected         bool
+	port, theme       string
+	info              wire.Capabilities
+	hasStats          bool
+	stats             wire.Statistics
+	level             wire.LogLevel
+	levelPending      bool
+	statsMessage      string
+	diagnosticMessage string
+}
+
+func diagnosticState(snapshot session.Snapshot) diagnosticSnapshot {
+	return diagnosticSnapshot{
+		connected: snapshot.Phase == session.Connected, port: snapshot.Port.Name,
+		theme: snapshot.Theme, info: snapshot.Info, hasStats: snapshot.HasStats, stats: snapshot.Stats,
+		level: snapshot.LogLevel, levelPending: snapshot.LevelPending,
+		statsMessage: snapshot.StatsMessage, diagnosticMessage: snapshot.DiagnosticMessage,
+	}
 }
 
 func NewDiagnostics(controller *session.Controller, copyText func(string) error, saveLog func() (string, error)) *Diagnostics {
 	return &Diagnostics{
 		controller: controller, copyText: copyText, saveLog: saveLog,
-		light: hardwareTheme(false), dark: hardwareTheme(true),
-		filter: -1, list: ui.ListState{FollowEnd: true},
+		state: ui.NewSignal(diagnosticState(controller.Snapshot())),
+		logs:  ui.NewSignalFunc(controller.Logs(), slices.Equal[[]wire.LogEntry]),
 	}
 }
 
-func (d *Diagnostics) View(c *ui.Context) {
-	s := d.controller.Snapshot()
-	t := selectTheme(c, s.Theme, d.light, d.dark)
-	c.SetTheme(t)
-	ui.Column(c).Fill().Background(t.Background).Children(func() {
-		d.header(c, s)
-		if s.Phase == session.Connected {
-			if s.HasStats {
-				diagnosticMetrics(c, s.Stats)
-			} else if s.StatsMessage == "" {
-				ui.Text(c, "正在读取快照…").Padding(12, 16).TextColor(t.TextMuted)
-			}
-		}
-		if s.StatsMessage != "" {
-			ui.Text(c, s.StatsMessage).Padding(4, 16).Role(ui.RoleStatus)
-		}
-		d.logSection(c, s)
+// Sync publishes the latest bridge state and log buffer on the window's UI thread.
+func (d *Diagnostics) Sync() {
+	d.state.Set(diagnosticState(d.controller.Snapshot()))
+	d.logs.Set(d.controller.Logs())
+}
+
+func (d *Diagnostics) View() {
+	c := ui.Current()
+	light, dark := hardwareTheme(false), hardwareTheme(true)
+	ui.Watch(func() string { return d.state.Get().theme }, func(mode, _ string) {
+		applyTheme(c, mode, light, dark)
+	})
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+		d.header()
+		ui.Show(func() bool {
+			state := d.state.Get()
+			return state.connected && state.hasStats
+		}, func() {
+			d.metrics()
+		})
+		ui.Show(func() bool {
+			state := d.state.Get()
+			return state.connected && !state.hasStats && state.statsMessage == ""
+		}, func() {
+			ui.Text("正在读取快照…").Style(s.Padding(12, 16), s.TextColor(s.Palette.TextMuted))
+		})
+		ui.Show(func() bool { return d.state.Get().statsMessage != "" }, func() {
+			ui.Text(func() string { return d.state.Get().statsMessage }).Style(s.Padding(4, 16)).Role(ui.RoleStatus)
+		})
+		d.logSection(c, s.LightDark(light.Accent.Mix(light.Surface, 0.88), dark.Accent.Mix(dark.Surface, 0.88)))
 	})
 }
 
-func (d *Diagnostics) header(c *ui.Context, s session.Snapshot) {
-	t := c.Theme()
-	connected := s.Phase == session.Connected
-	ui.Row(c).FillWidth().Gap(12).Padding(12, 16).AlignItems(ui.Center).Background(t.Surface).BorderColor(t.Border).BorderWidth(0, 0, 1, 0).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-			if !connected {
-				ui.Text(c, "桥接器已断开").FontSize(16).FontWeight(600)
-				ui.Text(c, "建立会话后将自动刷新快照").TextColor(t.TextMuted)
-				return
-			}
-			ui.Text(c, s.Info.Name).MaxLines(1).FontSize(16).FontWeight(600)
-			firmware := s.Info.Firmware
-			if firmware == "" {
-				firmware = "未知"
-			}
-			ui.Row(c).Gap(8).Children(func() {
-				ui.Text(c, s.Port.Name).Font("Consolas")
-				ui.Text(c, "固件版本").TextColor(t.TextMuted)
-				ui.Text(c, firmware).MinWidth(0).Shrink(1).MaxLines(1).Font("Consolas")
-				ui.Text(c, "AWDL MAC").TextColor(t.TextMuted)
-				ui.Text(c, net.HardwareAddr(s.Info.MAC[:]).String()).Font("Consolas")
+func (d *Diagnostics) header() {
+	connected := func() bool { return d.state.Get().connected }
+	ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Padding(12, 16), s.Align(s.Center),
+		s.Background(s.Palette.Surface), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+			ui.Show(connected, func() {
+				ui.Text(func() string { return d.state.Get().info.Name }).Style(s.MaxLines(1), s.FontSize(16), s.FontWeight(600))
+				ui.Row().Style(s.Gap(8)).Children(func() {
+					ui.Text(func() string { return d.state.Get().port }).Style(s.Font("Consolas"))
+					ui.Text("固件版本").Style(s.TextColor(s.Palette.TextMuted))
+					ui.Text(func() string {
+						if v := d.state.Get().info.Firmware; v != "" {
+							return v
+						}
+						return "未知"
+					}).Style(s.MinWidth(0), s.Shrink(1), s.MaxLines(1), s.Font("Consolas"))
+					ui.Text("AWDL MAC").Style(s.TextColor(s.Palette.TextMuted))
+					ui.Text(func() string {
+						mac := d.state.Get().info.MAC
+						return net.HardwareAddr(mac[:]).String()
+					}).Style(s.Font("Consolas"))
+				})
+			}, func() {
+				ui.Text("桥接器已断开").Style(s.FontSize(16), s.FontWeight(600))
+				ui.Text("建立会话后将自动刷新快照").Style(s.TextColor(s.Palette.TextMuted))
 			})
 		})
-		if ui.Button(c, "刷新快照").Disabled(!connected).Clicked() {
-			d.controller.RefreshStats()
-		}
+		ui.Button("刷新快照").Disabled(func() bool { return !connected() }).OnClick(d.controller.RefreshStats)
 	})
 }
 
-func diagnosticMetrics(c *ui.Context, s wire.Statistics) {
-	t := c.Theme()
-	temp := "不可用"
-	if s.DieTempCX10 != -32768 {
-		temp = fmt.Sprintf("%.1f °C", float64(s.DieTempCX10)/10)
-	}
-	syncState := "未同步"
-	if s.Synced {
-		syncState = "已同步"
-	}
-	transfer := "未知"
-	if s.ActiveTransfer <= 2 {
-		transfer = [...]string{"空闲", "接收中", "发送中"}[s.ActiveTransfer]
-	}
-	seconds := s.UptimeMS / 1000
-	metrics := [][2]string{
-		{"运行时长", fmt.Sprintf("%02d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60)},
-		{"芯片温度", temp},
-		{"内部 RAM 空闲", diagnosticMemory(s.FreeInternalHeap)},
-		{"内部 RAM 低水位", diagnosticMemory(s.MinInternalHeap)},
-		{"PSRAM 空闲", diagnosticMemory(s.FreePSRAM)},
-		{"AWDL 信道 / 同步", fmt.Sprintf("%d · %s", s.Channel, syncState)},
-		{"可见苹果设备", strconv.Itoa(int(s.PeerCount))},
-		{"活动传输", transfer},
-		{"单播 ACK 成功 / 失败", fmt.Sprintf("%d / %d", s.UcastOK, s.UcastFail)},
-		{"日志丢弃", strconv.FormatUint(uint64(s.LogDropped), 10)},
-		{"USB CRC 错误", strconv.FormatUint(uint64(s.USBCRCErrors), 10)},
-	}
-	ui.Column(c).FillWidth().Padding(10, 16).Gap(6).Children(func() {
-		for start := 0; start < len(metrics); start += 4 {
-			ui.Row(c).FillWidth().Children(func() {
-				for _, m := range metrics[start:min(start+4, len(metrics))] {
-					ui.Column(c).WidthPercent(25).Gap(2).Children(func() {
-						ui.Text(c, m[0]).FontSize(12).TextColor(t.TextMuted)
-						ui.Text(c, m[1]).Font("Consolas").FontSize(14)
+func (d *Diagnostics) metrics() {
+	metrics := ui.NewMemo(func() [11][2]string { return diagnosticMetrics(d.state.Get().stats) })
+	ui.Column().Style(s.Width(s.Fill), s.Padding(10, 16), s.Gap(6)).Children(func() {
+		for start := 0; start < 11; start += 4 {
+			ui.Row().Style(s.Width(s.Fill)).Children(func() {
+				for i := start; i < min(start+4, 11); i++ {
+					ui.Column().Style(s.Width(s.Percent(25)), s.Gap(2)).Children(func() {
+						ui.Text(metrics.Peek()[i][0]).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+						ui.Text(func() string { return metrics.Get()[i][1] }).Style(s.Font("Consolas"), s.FontSize(14))
 					})
 				}
 			})
 		}
 	})
+}
+
+func diagnosticMetrics(stats wire.Statistics) [11][2]string {
+	temp := "不可用"
+	if stats.DieTempCX10 != -32768 {
+		temp = fmt.Sprintf("%.1f °C", float64(stats.DieTempCX10)/10)
+	}
+	syncState := "未同步"
+	if stats.Synced {
+		syncState = "已同步"
+	}
+	transfer := "未知"
+	if stats.ActiveTransfer <= 2 {
+		transfer = [...]string{"空闲", "接收中", "发送中"}[stats.ActiveTransfer]
+	}
+	seconds := stats.UptimeMS / 1000
+	return [11][2]string{
+		{"运行时长", fmt.Sprintf("%02d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60)},
+		{"芯片温度", temp},
+		{"内部 RAM 空闲", diagnosticMemory(stats.FreeInternalHeap)},
+		{"内部 RAM 低水位", diagnosticMemory(stats.MinInternalHeap)},
+		{"PSRAM 空闲", diagnosticMemory(stats.FreePSRAM)},
+		{"AWDL 信道 / 同步", fmt.Sprintf("%d · %s", stats.Channel, syncState)},
+		{"可见苹果设备", strconv.Itoa(int(stats.PeerCount))},
+		{"活动传输", transfer},
+		{"单播 ACK 成功 / 失败", fmt.Sprintf("%d / %d", stats.UcastOK, stats.UcastFail)},
+		{"日志丢弃", strconv.FormatUint(uint64(stats.LogDropped), 10)},
+		{"USB CRC 错误", strconv.FormatUint(uint64(stats.USBCRCErrors), 10)},
+	}
 }
 
 func diagnosticMemory(n uint32) string {
@@ -130,100 +168,157 @@ func diagnosticMemory(n uint32) string {
 	return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
 }
 
-func (d *Diagnostics) logSection(c *ui.Context, s session.Snapshot) {
-	t := c.Theme()
-	logs := d.controller.Logs()
-	if d.filter >= 0 {
-		logs = slices.DeleteFunc(logs, func(entry wire.LogEntry) bool { return int(entry.Module) != d.filter })
-	}
-	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(10, 16).Gap(8).Background(t.Surface).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "实时日志").FontSize(16).FontWeight(600).Grow(1)
-			title := "日志级别 · " + s.LogLevel.String()
-			if s.Phase != session.Connected {
-				title = "日志级别"
+func (d *Diagnostics) levelMenu() {
+	ui.DynamicOn(func() string {
+		state := d.state.Get()
+		if !state.connected {
+			return "日志级别"
+		}
+		return "日志级别 · " + state.level.String()
+	}, func(title string) {
+		ui.MenuButton(title, func(m *ui.Menu) {
+			for level := wire.LevelOff; level <= wire.LevelDebug; level++ {
+				m.Item(level.String()).Radio(level == d.state.Peek().level).OnClick(func() { d.controller.SetLogLevel(level) })
 			}
-			ui.MenuButton(c.Key("diagnostic-level"), title, func(m *ui.Menu) {
-				for level := wire.LevelOff; level <= wire.LevelDebug; level++ {
-					if m.Item(level.String()).Radio(level == s.LogLevel).Chosen() {
-						d.controller.SetLogLevel(level)
+		}).Label("日志级别").Disabled(func() bool {
+			state := d.state.Get()
+			return !state.connected || state.levelPending
+		})
+	})
+}
+
+func (d *Diagnostics) logSection(c *ui.Context, selectedBackground s.Color) {
+	filter := ui.NewSignal(-1)
+	follow := ui.NewSignal(true)
+	feedback := ui.NewSignal("")
+	logs := ui.NewMemoFunc(func() []wire.LogEntry {
+		all, module := d.logs.Get(), filter.Get()
+		if module < 0 {
+			return all
+		}
+		var result []wire.LogEntry
+		for _, entry := range all {
+			if int(entry.Module) == module {
+				result = append(result, entry)
+			}
+		}
+		return result
+	}, slices.Equal[[]wire.LogEntry])
+	var list *ui.ListElement[wire.LogEntry, uint64]
+	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(10, 16), s.Gap(8), s.Background(s.Palette.Surface), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Text("实时日志").Style(s.FontSize(16), s.FontWeight(600), s.Grow(1))
+			d.levelMenu()
+			ui.Button(func() string {
+				if follow.Get() {
+					return "暂停滚底"
+				}
+				return "恢复滚底"
+			}).OnClick(func() {
+				follow.Set(!follow.Peek())
+				if list != nil {
+					if follow.Peek() {
+						list.ScrollToEnd()
+					} else {
+						list.HoldPlace()
 					}
 				}
-			}).Label("日志级别").Disabled(s.Phase != session.Connected || s.LevelPending)
-			scrollLabel := "恢复滚底"
-			if d.list.FollowEnd {
-				scrollLabel = "暂停滚底"
-			}
-			if ui.Button(c, scrollLabel).Clicked() {
-				d.list.FollowEnd = !d.list.FollowEnd
-				if d.list.FollowEnd {
-					d.list.ScrollToEnd()
+			})
+			ui.Button("复制").Disabled(func() bool { return len(logs.Get()) == 0 || d.copyText == nil }).OnClick(func() {
+				rows := logs.Peek()
+				if err := d.copyText(logText(rows)); err != nil {
+					feedback.Set("复制日志失败：" + err.Error())
 				} else {
-					d.list.HoldPlace()
+					feedback.Set(fmt.Sprintf("已复制 %d 条日志", len(rows)))
 				}
-			}
-			if ui.Button(c, "复制").Disabled(len(logs) == 0 || d.copyText == nil).Clicked() {
-				if err := d.copyText(logText(logs)); err != nil {
-					d.feedback = "复制日志失败：" + err.Error()
+			})
+			ui.Button("导出").Disabled(func() bool { return len(logs.Get()) == 0 || d.saveLog == nil }).OnClick(func() {
+				rows := logs.Peek()
+				path, err := d.saveLog()
+				if err == nil && path == "" {
+					return
+				}
+				if err == nil {
+					err = os.WriteFile(path, []byte(logText(rows)), 0600)
+				}
+				if err != nil {
+					feedback.Set("导出日志失败：" + err.Error())
 				} else {
-					d.feedback = fmt.Sprintf("已复制 %d 条日志", len(logs))
+					feedback.Set(fmt.Sprintf("已导出 %d 条日志", len(rows)))
 				}
-			}
-			if ui.Button(c, "导出").Disabled(len(logs) == 0 || d.saveLog == nil).Clicked() {
-				d.export(logs)
-			}
+			})
 		})
-		if s.LevelPending {
-			ui.Text(c, "正在调整日志级别…").TextColor(t.TextMuted).Role(ui.RoleStatus)
-		}
-		if s.DiagnosticMessage != "" {
-			ui.Text(c, s.DiagnosticMessage).Role(ui.RoleStatus)
-		}
-		ui.Row(c).Gap(4).FillWidth().Children(func() {
+		ui.Show(func() bool { return d.state.Get().levelPending }, func() {
+			ui.Text("正在调整日志级别…").Style(s.TextColor(s.Palette.TextMuted)).Role(ui.RoleStatus)
+		})
+		ui.Show(func() bool { return d.state.Get().diagnosticMessage != "" }, func() {
+			ui.Text(func() string { return d.state.Get().diagnosticMessage }).Role(ui.RoleStatus)
+		})
+		ui.Row().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
 			for i := -1; i < 6; i++ {
 				label := "全部"
 				if i >= 0 {
 					label = wire.LogModule(i).String()
 				}
-				b := ui.Button(c.Key(label), label).Label("筛选 "+label).Radius(12).Padding(3, 10).AccessSelected(i == d.filter)
-				if i == d.filter {
-					b.Background(t.Accent.Mix(t.Surface, 0.88)).Border(1, t.Accent).TextColor(t.Accent)
-				}
-				if b.Clicked() {
-					d.filter = i
-					d.feedback = ""
-					if d.list.FollowEnd {
-						d.list.ScrollToEnd()
-					}
-				}
+				selected := func() bool { return filter.Get() == i }
+				ui.Button(label).Label("筛选 "+label).AccessSelected(selected).
+					Style(s.Radius(12), s.Padding(3, 10), s.When(selected,
+						s.Background(selectedBackground),
+						s.BorderWidth(1), s.BorderColor(s.Palette.Accent), s.TextColor(s.Palette.Accent))).
+					OnClick(func() {
+						filter.Set(i)
+						feedback.Set("")
+						if follow.Peek() && list != nil {
+							list.FollowEnd()
+						}
+					})
 			}
 		})
-		if d.feedback != "" {
-			ui.Text(c, d.feedback).FontSize(12).TextColor(t.TextMuted).Role(ui.RoleStatus)
-		}
-		if len(logs) == 0 {
-			ui.Text(c, "暂无日志").TextColor(t.TextMuted)
-			return
-		}
-		d.list.Key = func(i int) any { return logs[i].Sequence }
-		ui.List(c.Key("diagnostic-logs"), &d.list, len(logs), func(i int) {
-			entry := logs[i]
-			ui.Row(c).FillWidth().Gap(10).Padding(2, 4).Children(func() {
-				ui.Text(c, logTime(entry.UptimeMS)).Font("Consolas").TextColor(t.TextMuted)
-				levelColor := t.Text
-				switch entry.Level {
-				case wire.LevelError:
-					levelColor = t.Danger.Mix(t.Text, 0.35)
-				case wire.LevelWarn:
-					levelColor = t.Warning.Mix(t.Text, 0.35)
-				case wire.LevelDebug:
-					levelColor = t.TextMuted
+		ui.Show(func() bool { return feedback.Get() != "" }, func() {
+			ui.Text(feedback).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted)).Role(ui.RoleStatus)
+		})
+		ui.Show(func() bool { return len(logs.Get()) > 0 }, func() {
+			list = ui.List(logs, func(e wire.LogEntry) uint64 { return e.Sequence }, func(e wire.LogEntry, _ ui.ListRow) {
+				logRow(c, e)
+			}).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).FollowEnd()
+			ui.OnCleanup(func() { list = nil })
+			// HoldPlace applies to the next layout. Keep the viewport anchored on
+			// each append when the user explicitly paused following the log.
+			ui.Watch(func() uint64 {
+				rows := logs.Get()
+				if len(rows) > 0 {
+					return rows[len(rows)-1].Sequence
 				}
-				ui.Text(c, entry.Level.String()).Width(44).Font("Consolas").TextColor(levelColor)
-				ui.Text(c, entry.Module.String()).Width(52).Font("Consolas").TextColor(t.TextMuted)
-				ui.Text(c, entry.Text).Grow(1).MinWidth(0).Font("Consolas")
+				return 0
+			}, func(_, _ uint64) {
+				if !follow.Peek() {
+					list.HoldPlace()
+				}
 			})
-		}).Grow(1).MinHeight(0).FillWidth().Border(1, t.Border)
+		}, func() {
+			ui.Text("暂无日志").Style(s.TextColor(s.Palette.TextMuted))
+		})
+	})
+}
+
+func logRow(c *ui.Context, entry wire.LogEntry) {
+	ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Padding(2, 4)).Children(func() {
+		ui.Text(logTime(entry.UptimeMS)).Style(s.Font("Consolas"), s.TextColor(s.Palette.TextMuted))
+		ui.Text(entry.Level.String()).Style(s.Width(44), s.Font("Consolas"), s.TextColor(func() s.Color {
+			t := c.Theme()
+			switch entry.Level {
+			case wire.LevelError:
+				return t.Danger.Mix(t.Text, 0.35)
+			case wire.LevelWarn:
+				return t.Warning.Mix(t.Text, 0.35)
+			case wire.LevelDebug:
+				return t.TextMuted
+			default:
+				return t.Text
+			}
+		}))
+		ui.Text(entry.Module.String()).Style(s.Width(52), s.Font("Consolas"), s.TextColor(s.Palette.TextMuted))
+		ui.Text(entry.Text).Style(s.Grow(1), s.MinWidth(0), s.Font("Consolas"))
 	})
 }
 
@@ -237,19 +332,4 @@ func logText(logs []wire.LogEntry) string {
 		fmt.Fprintf(&b, "%s %s %s %s\n", logTime(entry.UptimeMS), entry.Level, entry.Module, entry.Text)
 	}
 	return b.String()
-}
-
-func (d *Diagnostics) export(logs []wire.LogEntry) {
-	path, err := d.saveLog()
-	if err == nil && path == "" {
-		return
-	}
-	if err == nil {
-		err = os.WriteFile(path, []byte(logText(logs)), 0600)
-	}
-	if err != nil {
-		d.feedback = "导出日志失败：" + err.Error()
-		return
-	}
-	d.feedback = fmt.Sprintf("已导出 %d 条日志", len(logs))
 }

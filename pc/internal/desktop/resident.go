@@ -62,6 +62,7 @@ func (r *Resident) CloseRequested() bool {
 
 func (r *Resident) Sync() {
 	state := r.screen.controller.Snapshot()
+	r.screen.sync(state)
 	if state.QuitReady && !r.quitting {
 		r.quitting = true
 		r.shell.Quit()
@@ -99,7 +100,7 @@ func (r *Resident) notify(out session.Outcome) {
 		path := out.Paths[0]
 		click = func() {
 			if err := r.shell.OpenPath(path); err != nil {
-				r.screen.notice = "无法打开接收的文件：" + err.Error()
+				r.screen.setNotice("无法打开接收的文件：" + err.Error())
 				r.Show()
 			}
 		}
@@ -107,7 +108,7 @@ func (r *Resident) notify(out session.Outcome) {
 		title = "接收已中止"
 	}
 	if err := r.shell.Notify(title, out.Peer.DisplayName()+" · "+body, click); err != nil {
-		r.screen.notice = "无法显示接收通知：" + err.Error()
+		r.screen.setNotice("无法显示接收通知：" + err.Error())
 	}
 }
 
@@ -122,7 +123,7 @@ func (r *Resident) setLogin(value bool) {
 		if err != nil {
 			r.loginError += "：" + err.Error()
 		}
-		r.screen.notice = r.loginError
+		r.screen.setNotice(r.loginError)
 		r.Show()
 	}
 	// A native checkbox changes before its callback, including when the
@@ -136,7 +137,7 @@ func (r *Resident) ToggleConnection() {
 	switch state.Phase {
 	case session.Connected:
 		r.screen.RequestDisconnect()
-		if r.screen.confirmDisconnect {
+		if r.screen.confirmDisconnect.Peek() {
 			r.Show()
 		}
 	case session.Choosing:
@@ -152,8 +153,10 @@ func (r *Resident) RequestQuit() {
 	}
 	s := r.screen
 	if a := s.controller.Snapshot().Active; a != nil {
-		s.settingsOpen = false
-		s.confirmedTransfer, s.confirmDisconnect, s.confirmQuit = a, true, true
+		s.settingsOpen.Set(false)
+		s.confirmDisconnect.Set(false)
+		s.confirmedTransfer = a
+		s.confirmQuit.Set(true)
 		r.Show()
 		return
 	}

@@ -19,12 +19,12 @@ type nativeShell struct {
 }
 
 func (s *nativeShell) ShowMain() {
+	s.screen.Sync()
 	if s.Window.IsMinimized() {
 		s.Window.Restore()
 	}
 	s.Window.Show()
 	s.Window.Focus()
-	s.Window.Invalidate()
 }
 
 func (s *nativeShell) HideMain() { s.Window.Hide() }
@@ -46,7 +46,7 @@ func (*nativeShell) Notify(title, body string, click func()) error {
 func (s *nativeShell) Quit() { s.exiting = true; mygo.App.Quit() }
 func (s *nativeShell) SyncTray(state desktop.TrayState) {
 	item := func(label string, action func()) *mygo.MenuItem {
-		return &mygo.MenuItem{Label: label, Click: func(*mygo.MenuItem, *mygo.Window) { action(); s.Window.Invalidate() }}
+		return &mygo.MenuItem{Label: label, Click: func(*mygo.MenuItem, *mygo.Window) { action() }}
 	}
 	login := item("开机自启动", s.resident.ToggleLogin)
 	login.Type, login.Checked = mygo.MenuItemCheckbox, state.Login

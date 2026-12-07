@@ -12,7 +12,6 @@ import (
 	"github.com/Curtion/esp32-airdrop/pc/internal/serial"
 	"github.com/Curtion/esp32-airdrop/pc/internal/simulator"
 	"github.com/Curtion/esp32-airdrop/pc/internal/wire"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestDiagnosticHardwareIdentityAndReconnect(t *testing.T) {
@@ -21,7 +20,7 @@ func TestDiagnosticHardwareIdentityAndReconnect(t *testing.T) {
 	controller, main := startDisplay(t, ports)
 	waitText(t, controller, main, "已同步")
 	controller.SetDiagnosticsOpen(true)
-	window := ui.NewTester(desktop.NewDiagnostics(controller, nil, nil).View, 760, 540)
+	window := newWindowTester(desktop.NewDiagnostics(controller, nil, nil), 760, 540)
 	waitText(t, controller, window, "工作台桥接器", "COM7", "固件版本", "00:00:00:00:00:00", "刷新快照")
 	if err := main.Click("断开"); err != nil {
 		t.Fatal(err)
@@ -54,7 +53,7 @@ func TestDiagnosticSnapshotShowsLiveHealth(t *testing.T) {
 	b.SetStats(p)
 	c, _ := startDisplay(t, ports)
 	c.SetDiagnosticsOpen(true)
-	w := ui.NewTester(desktop.NewDiagnostics(c, nil, nil).View, 760, 540)
+	w := newWindowTester(desktop.NewDiagnostics(c, nil, nil), 760, 540)
 	waitText(t, c, w, "01:02:03", "96.0 KiB", "32.0 KiB", "6.0 MiB", "53.2 °C", "44 · 已同步", "12", "接收中", "1234 / 56", "17", "8")
 	for _, sample := range []struct {
 		temp    int16
@@ -79,7 +78,7 @@ func TestDiagnosticLogLevelMenuChangesSession(t *testing.T) {
 	ports.Add(serial.Port{Name: "COM7", Serial: "A"}, "工作台桥接器")
 	c, _ := startDisplay(t, ports)
 	c.SetDiagnosticsOpen(true)
-	w := ui.NewTester(desktop.NewDiagnostics(c, nil, nil).View, 760, 540)
+	w := newWindowTester(desktop.NewDiagnostics(c, nil, nil), 760, 540)
 	waitText(t, c, w, "日志级别 · WARN")
 	if err := w.Click("日志级别"); err != nil {
 		t.Fatal(err)
@@ -108,13 +107,13 @@ func TestDiagnosticFilterCopiesAndExportsOnlySelectedModule(t *testing.T) {
 	c.SetDiagnosticsOpen(true)
 	var copied string
 	path := filepath.Join(t.TempDir(), "桥接器日志.txt")
-	w := ui.NewTester(desktop.NewDiagnostics(c, func(v string) error { copied = v; return nil }, func() (string, error) { return path, nil }).View, 760, 540)
+	w := newWindowTester(desktop.NewDiagnostics(c, func(v string) error { copied = v; return nil }, func() (string, error) { return path, nil }), 760, 540)
 	for i, body := range []string{"系统启动", "开始同步", "浏览服务", "等待接收", "广播唤醒", "串口写入"} {
 		emitLog(t, b, 2, byte(i), 1234+uint32(i), body)
 	}
 	timeout := time.After(2 * time.Second)
 	for {
-		w.Frame()
+		w.syncFrame()
 		if w.HasText("串口写入") {
 			break
 		}
@@ -127,7 +126,7 @@ func TestDiagnosticFilterCopiesAndExportsOnlySelectedModule(t *testing.T) {
 	if err := w.Click("筛选 USB"); err != nil {
 		t.Fatal(err)
 	}
-	w.Frame()
+	w.syncFrame()
 	if !w.HasText("串口写入") || w.HasText("开始同步") {
 		t.Fatalf("filtered rows: %q", w.Texts())
 	}
@@ -148,7 +147,7 @@ func TestDiagnosticFilterCopiesAndExportsOnlySelectedModule(t *testing.T) {
 	if err := w.Click("筛选 全部"); err != nil {
 		t.Fatal(err)
 	}
-	w.Frame()
+	w.syncFrame()
 	if !w.HasText("系统启动") {
 		t.Fatalf("reset filter: %q", w.Texts())
 	}
@@ -160,7 +159,7 @@ func TestDiagnosticLogCanPauseAndResumeFollowing(t *testing.T) {
 	c, main := startDisplay(t, ports)
 	waitText(t, c, main, "已同步")
 	c.SetDiagnosticsOpen(true)
-	w := ui.NewTester(desktop.NewDiagnostics(c, nil, nil).View, 760, 540)
+	w := newWindowTester(desktop.NewDiagnostics(c, nil, nil), 760, 540)
 	for i := 0; i < 50; i++ {
 		emitLog(t, b, 2, 5, uint32(i), fmt.Sprintf("USB 消息 %03d", i))
 	}
@@ -168,7 +167,7 @@ func TestDiagnosticLogCanPauseAndResumeFollowing(t *testing.T) {
 		t.Helper()
 		end := time.After(2 * time.Second)
 		for {
-			w.Frame()
+			w.syncFrame()
 			if w.HasText(body) {
 				return
 			}

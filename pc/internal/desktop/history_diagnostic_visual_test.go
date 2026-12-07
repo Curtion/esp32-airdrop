@@ -25,7 +25,7 @@ func TestLongHistoryPeerLeavesStatusAndTimeVisible(t *testing.T) {
 	})
 	c, window, stop := offlineHistory(t, cfg, &fileShell{})
 	defer stop()
-	window.SetSize(360, 440)
+	window.Resize(360, 440)
 	waitText(t, c, window, "设备照片.jpg")
 	device, deviceOK := window.Find("来自 " + peer)
 	status, statusOK := window.Find("已取消")
@@ -35,12 +35,17 @@ func TestLongHistoryPeerLeavesStatusAndTimeVisible(t *testing.T) {
 		date.X+date.W > 360 || date.Y+date.H > 440 || size.X+size.W != date.X+date.W {
 		t.Fatalf("history row clipped or misaligned: device %v, status %v, time %v, size %v", device, status, date, size)
 	}
-	window.Move(device.X+device.W/2, device.Y+device.H/2)
+	window.MoveTo(ui.Point{X: device.X + device.W/2, Y: device.Y + device.H/2})
 	window.Advance(2 * time.Second)
-	window.Frame()
-	if _, ok := window.AccessByRole(ui.RoleTooltip, "来自 "+peer); !ok {
-		t.Fatal("hovering over the abbreviated device name did not reveal the full name")
+	window.syncFrame()
+	// The retained tooltip exposes its label in a text child of the tooltip.
+	nodes := window.Access().Nodes
+	for _, node := range nodes {
+		if node.Parent >= 0 && nodes[node.Parent].Role == ui.RoleTooltip && node.Label == "来自 "+peer {
+			return
+		}
 	}
+	t.Fatal("hovering over the abbreviated device name did not reveal the full name in the tooltip")
 }
 
 func TestDiagnosticSeverityTextContrast(t *testing.T) {
@@ -59,7 +64,7 @@ func TestDiagnosticSeverityTextContrast(t *testing.T) {
 			t.Fatal("test log entries did not arrive")
 		}
 	}
-	window := ui.NewTester(desktop.NewDiagnostics(c, nil, nil).View, 680, 460)
+	window := newWindowTester(desktop.NewDiagnostics(c, nil, nil), 680, 460)
 	for _, dark := range []bool{false, true} {
 		window.SetDark(dark)
 		checkTextContrast(t, window, "WARN")
@@ -67,7 +72,7 @@ func TestDiagnosticSeverityTextContrast(t *testing.T) {
 	}
 }
 
-func checkTextContrast(t *testing.T, window *ui.Tester, label string) {
+func checkTextContrast(t *testing.T, window *windowTester, label string) {
 	t.Helper()
 	box, ok := window.Find(label)
 	if !ok {

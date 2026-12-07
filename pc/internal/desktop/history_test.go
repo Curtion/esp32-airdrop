@@ -18,7 +18,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func offlineHistory(t *testing.T, dir string, shell *fileShell) (*session.Controller, *ui.Tester, func()) {
+func offlineHistory(t *testing.T, dir string, shell *fileShell) (*session.Controller, *windowTester, func()) {
 	t.Helper()
 	c := session.New(simulator.New(), dir)
 	screen := desktop.New(c)
@@ -26,7 +26,7 @@ func offlineHistory(t *testing.T, dir string, shell *fileShell) (*session.Contro
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); c.Run(ctx) }()
-	return c, ui.NewTester(screen.View, 460, 680), func() { cancel(); <-done }
+	return c, newWindowTester(screen, 460, 680), func() { cancel(); <-done }
 }
 
 func seedHistory(t *testing.T, dir string, records ...session.TransferRecord) {
@@ -55,7 +55,7 @@ func TestRecentTransfersShowFilesAndReasonsOffline(t *testing.T) {
 	if !ok {
 		t.Fatal("missing succeeded history row")
 	}
-	tt.Move(row.X+row.W/2, row.Y+row.H/2)
+	tt.MoveTo(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	waitText(t, c, tt, "打开文件", "在文件夹中显示")
 }
 
@@ -76,7 +76,7 @@ func TestRecentFileActionsUseFirstPublishedPathAndExplainMissingFiles(t *testing
 		if !ok {
 			t.Fatal("missing history row")
 		}
-		tt.Move(row.X+row.W/2, row.Y+row.H/2)
+		tt.MoveTo(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 		waitText(t, c, tt, "打开文件", "在文件夹中显示")
 	}
 	hoverRow()

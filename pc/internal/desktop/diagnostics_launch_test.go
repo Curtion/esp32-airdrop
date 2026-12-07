@@ -6,7 +6,6 @@ import (
 	"github.com/Curtion/esp32-airdrop/pc/internal/desktop"
 	"github.com/Curtion/esp32-airdrop/pc/internal/session"
 	"github.com/Curtion/esp32-airdrop/pc/internal/simulator"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestHardwareStripOpensDiagnosticsWithBridgeUnplugged(t *testing.T) {
@@ -14,7 +13,7 @@ func TestHardwareStripOpensDiagnosticsWithBridgeUnplugged(t *testing.T) {
 	screen := desktop.New(controller)
 	opened := false
 	screen.OpenDiagnostics = func() { opened = true }
-	tt := ui.NewTester(screen.View, 460, 680)
+	tt := newWindowTester(screen, 460, 680)
 	if err := tt.Click("诊断"); err != nil {
 		t.Fatal(err)
 	}
