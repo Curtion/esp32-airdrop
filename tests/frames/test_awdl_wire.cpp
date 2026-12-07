@@ -145,6 +145,34 @@ void broadcasts_psf_and_mif_with_coherent_clock_election_and_channel_map() {
         assert(parsed->version && parsed->version->version == 0x34);
         assert(encode_action(ad, frame.first(length - 1)) == 0);
     }
+
+    // Real non-social schedules (e.g. phone associated to ch 48 / 36 / 153 / 1..13) encode
+    // with their IEEE 802.11 20 MHz global operating classes while keeping social mask 0x07.
+    ad.channels = {1, 11, 13, 36, 40, 44, 48, 0, 6, 149, 153, 157, 161, 165, 48, 48};
+    ad.channel = 48;
+    const auto non_social_len = encode_action(ad, output);
+    assert(non_social_len > 40);
+    auto non_social = std::span(output).first(non_social_len);
+    auto sched = find_tlv(non_social, 18);
+    const Bytes expected_pairs{
+        1, 81, 11, 81, 13, 81, 36, 115, 40, 115, 44, 115, 48, 115, 0, 0,
+        6, 81, 149, 125, 153, 125, 157, 125, 161, 125, 165, 125, 48, 115, 48, 115,
+    };
+    assert(sched.size() >= 38 && std::ranges::equal(sched.subspan(6, 32), expected_pairs));
+    auto parsed = decode_action(non_social, apple);
+    assert(parsed && parsed->channels == ad.channels);
+    // Social channel map stays 0x07 even when channel 44 is replaced by 48 in active slots.
+    ad.channels = {149, 149, 149, 149, 149, 149, 48, 48, 6, 149, 149, 149, 149, 149, 48, 48};
+    const auto active48_len = encode_action(ad, output);
+    assert(active48_len > 40);
+    assert(find_tlv(std::span(output).first(active48_len), 12)[5] == 7);
+    // DFS channels (52-64, 100-144) and out-of-range channels are rejected.
+    for (uint8_t forbidden : {uint8_t{14}, uint8_t{37}, uint8_t{52}, uint8_t{64},
+                              uint8_t{100}, uint8_t{144}, uint8_t{169}, uint8_t{255}}) {
+        ad.channels.fill(149);
+        ad.channels[6] = forbidden;
+        assert(encode_action(ad, output) == 0);
+    }
 }
 
 // Independent 802.11 non-QoS AWDL fixture, carrying a 48-byte IPv6 echo request.

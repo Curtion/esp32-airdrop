@@ -98,6 +98,7 @@ const Peer* cached_sync{};
 Channels cached_channels{};
 size_t cached_slot{16};
 Mac cached_dest_mac{};
+AllowedChannels allowed_channels{};
 std::atomic<unsigned> outstanding{}, stats_channel_sync{};
 std::atomic<uint32_t> unicast_ok{}, unicast_failed{};
 
@@ -246,11 +247,16 @@ void update_channel(uint8_t target, int64_t now) {
     if (!target || (radio_valid && channel == target) || outstanding.load() || now < retry_us) return;
     const auto result = esp_wifi_set_channel(target, WIFI_SECOND_CHAN_NONE);
     const auto finished = esp_timer_get_time();
-    radio_valid = result == ESP_OK;
-    if (radio_valid) {
+    if (result == ESP_OK) {
+        radio_valid = true;
         channel = target;
         ready_us = finished + guard_us;
+    } else if (result == ESP_ERR_INVALID_ARG) {
+        allowed_channels.disallow(target);
+        peers_dirty = true;
+        AD_LOGW(LogModule::awdl, "Channel %u rejected (%s), disabling", target, esp_err_to_name(result));
     } else {
+        radio_valid = false;
         retry_us = finished + 100'000;
         AD_LOGW(LogModule::awdl, "Channel %u: %s", target, esp_err_to_name(result));
     }
@@ -298,18 +304,18 @@ void radio_step() {
     }
     // Use the synchronization neighbor's advertised multicast channel even
     // when unicast traffic most recently followed another neighbor's schedule.
-    const bool group_window = multicast.front() && (!sync || clock.multicast_slot(sync->channels, now));
+    const bool group_window = multicast.front() && (!sync || clock.multicast_slot(sync->channels, now, allowed_channels));
     const Peer* sched_dest = group_window ? nullptr : dest;
     const size_t cur_slot = clock.slot(now);
     const Mac sched_mac = sched_dest ? sched_dest->mac : Mac{};
     if (peers_dirty || cur_slot != cached_slot || sched_mac != cached_dest_mac) {
-        cached_channels = local_channels(clock, sync, sched_dest, now, fill_idle);
+        cached_channels = local_channels(clock, sync, sched_dest, now, fill_idle, allowed_channels);
         cached_slot = cur_slot;
         cached_dest_mac = sched_mac;
         peers_dirty = false;
     }
     const Channels& channels = cached_channels;
-    const auto window = radio_window(clock, channels, sched_dest, now, pipeline_depth);
+    const auto window = radio_window(clock, channels, sched_dest, now, pipeline_depth, allowed_channels);
     update_channel(window.channel, now);
     stats_channel_sync.store(channel | (sync ? 0x100u : 0u));
 
@@ -436,6 +442,10 @@ esp_err_t init() {
     ESP_RETURN_ON_ERROR(esp_wifi_set_mac(WIFI_IF_STA, self.data()), "awdl", "STA MAC");
     ESP_RETURN_ON_ERROR(esp_wifi_start(), "awdl", "Wi-Fi start");
     ESP_RETURN_ON_ERROR(esp_wifi_set_country_code(country.data(), false), "awdl", "Country");
+    wifi_country_t regulatory{};
+    if (esp_wifi_get_country(&regulatory) == ESP_OK && regulatory.nchan > 0) {
+        allowed_channels.limit_2g(regulatory.schan, regulatory.nchan);
+    }
     ESP_RETURN_ON_ERROR(esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO), "awdl", "Dual band");
     ESP_RETURN_ON_ERROR(esp_wifi_set_ps(WIFI_PS_NONE), "awdl", "Power save");
     wifi_tx_rate_config_t rate{};

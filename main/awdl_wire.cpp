@@ -203,20 +203,16 @@ size_t encode_action(const Advertisement &ad, Buffer out) {
 
     // Operating-class encoding with one entry per four basic availability windows.
     std::array<uint8_t, 41> schedule{15, 3, 0, 3, 0xff, 0xff};
-    uint8_t channel_mask = 0;
     for (size_t i = 0; i < ad.channels.size(); ++i) {
         const uint8_t ch = ad.channels[i];
-        uint8_t opclass;
-        switch (ch) {
-            case 0: opclass = 0; break;
-            case 6: opclass = 81; channel_mask |= 1; break;
-            case 44: opclass = 115; channel_mask |= 2; break;
-            case 149: opclass = 125; channel_mask |= 4; break;
-            default: return 0;
-        }
+        const uint8_t opclass = ch == 0 ? uint8_t{0} : channel_opclass(ch);
+        if (ch != 0 && opclass == 0) return 0;
         schedule[6 + 2 * i] = ch;
         schedule[7 + 2 * i] = opclass;
     }
+    // Advertise supported social channels (ch 6 | 44 | 149; ch 149 absent in JP)
+    // independently of whether non-social infra channels occupy the active slots.
+    const uint8_t channel_mask = ad.country == std::array{'J', 'P'} ? uint8_t{0x03} : uint8_t{0x07};
 
     std::array<uint8_t, 73> sync{};
     const uint16_t next_aw = uint16_t(ad.clock.aw_counter + 1);

@@ -68,4 +68,53 @@ int main() {
     destination.channels[1] = 6;
     if (local_channels(own, nullptr, &destination, now, true)[own.slot(now)] != 6)
         return EXIT_FAILURE;
+
+    // Non-social non-DFS channels (e.g. phone associated to ch 48 / 36 / 153 / 1..13) are followed,
+    // while DFS channels (52-64, 100-144) and out-of-range channels remain excluded.
+    Peer phone{};
+    phone.clock = Timeline{1'000'000, 0};
+    phone.clock_us = phone.sequence_us = phone.clock.origin_us;
+    phone.channels = {48, 0, 149, 36, 40, 153, 52, 100, 6, 1, 149, 13, 157, 161, 165, 144};
+    const auto idle_ch = local_channels(phone.clock, &phone, nullptr, phone.clock.origin_us, true);
+    if (idle_ch[0] != 48 || idle_ch[1] != 44 || idle_ch[3] != 36 || idle_ch[4] != 40 ||
+        idle_ch[5] != 153 || idle_ch[6] != 0 || idle_ch[7] != 0 || idle_ch[9] != 1 ||
+        idle_ch[11] != 13 || idle_ch[12] != 157 || idle_ch[13] != 161 || idle_ch[14] != 165 ||
+        idle_ch[15] != 0)
+        return EXIT_FAILURE;
+    if (!phone.clock.multicast_slot(phone.channels, phone.clock.origin_us + eaw_us / 2))
+        return EXIT_FAILURE;
+    // Active transfer schedule with ch 48 on slots 6,7,14,15 uses full 5 GHz pipeline depth.
+    phone.channels = {149, 149, 149, 149, 149, 149, 48, 48, 6, 149, 149, 149, 149, 149, 48, 48};
+    const auto active_ch = local_channels(phone.clock, &phone, &phone, phone.clock.origin_us, true);
+    if (active_ch[6] != 48 || active_ch[7] != 48 || active_ch[14] != 48 || active_ch[15] != 48)
+        return EXIT_FAILURE;
+    const auto sl6 = radio_window(phone.clock, active_ch, &phone, phone.clock.origin_us + 6 * eaw_us + guard_us, 8);
+    if (sl6.channel != 48 || !sl6.can_send || sl6.tx_limit != 8) return EXIT_FAILURE;
+    // DFS channel in destination falls back to sync schedule instead of tuning to DFS.
+    phone.channels[6] = 52;
+    const Channels sync_44{44, 44, 44, 44, 44, 44, 44, 44, 6, 44, 149, 44, 44, 44, 44, 44};
+    const auto dfs_slot = radio_window(phone.clock, sync_44, &phone, phone.clock.origin_us + 6 * eaw_us + guard_us, 8);
+    if (dfs_slot.channel != 44 || !dfs_slot.can_send) return EXIT_FAILURE;
+
+    // Country 2.4 GHz bounds and runtime channel disallowing filter schedules and discovery fallback.
+    AllowedChannels us{};
+    us.limit_2g(1, 11);
+    if (!us.contains(11) || us.contains(12) || us.contains(13)) return EXIT_FAILURE;
+    phone.channels.fill(0);
+    phone.channels[0] = 11;
+    phone.channels[1] = 13;
+    const auto us_ch = local_channels(phone.clock, &phone, nullptr, phone.clock.origin_us, false, us);
+    if (us_ch[0] != 11 || us_ch[1] != 0) return EXIT_FAILURE;
+
+    AllowedChannels no149{};
+    no149.disallow(149);
+    if (no149.contains(149)) return EXIT_FAILURE;
+    // When discovery_channel(now - origin) would pick 149, fallback degrades to 44.
+    if (local_channels(own, nullptr, nullptr, now, true, no149)[own.slot(now)] != 44)
+        return EXIT_FAILURE;
+    phone.channels.fill(149);
+    if (phone.clock.multicast_slot(phone.channels, phone.clock.origin_us + eaw_us / 2, no149))
+        return EXIT_FAILURE;
+    const auto blocked = radio_window(phone.clock, phone.channels, &phone, phone.clock.origin_us + guard_us, 8, no149);
+    if (blocked.channel != 0 || blocked.can_send || blocked.tx_limit != 0) return EXIT_FAILURE;
 }

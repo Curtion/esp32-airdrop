@@ -7,10 +7,6 @@ bool fresh(int64_t now, int64_t stamp, int64_t age) {
     return stamp > 0 && now >= stamp && now - stamp < age;
 }
 
-bool supported(uint8_t ch) {
-    return ch == 6 || ch == 44 || ch == 149;
-}
-
 }  // namespace
 
 Clock Timeline::at(int64_t now) const {
@@ -22,10 +18,10 @@ size_t Timeline::slot(int64_t now) const {
     return at(now).aw_counter / 4 % 16;
 }
 
-bool Timeline::multicast_slot(const Channels& advertised, int64_t now) const {
+bool Timeline::multicast_slot(const Channels& advertised, int64_t now, AllowedChannels allowed) const {
     const auto i = slot(now);
-    if (!supported(advertised[i])) return false;
-    return i == 0 || i == 10 || (!supported(advertised[0]) && !supported(advertised[10]));
+    if (!allowed.contains(advertised[i])) return false;
+    return i == 0 || i == 10 || (!allowed.contains(advertised[0]) && !allowed.contains(advertised[10]));
 }
 
 bool Timeline::can_send(const Channels& channels, int64_t now, uint8_t channel) const {
@@ -101,8 +97,11 @@ uint8_t discovery_channel(int64_t elapsed_us) {
 }
 
 Channels local_channels(const Timeline& clock, const Peer* sync, const Peer* destination,
-                        int64_t now, bool fill_idle) {
-    const auto fallback = sync ? uint8_t{44} : discovery_channel(now - clock.origin_us);
+                        int64_t now, bool fill_idle, AllowedChannels allowed) {
+    uint8_t fallback = sync ? uint8_t{44} : discovery_channel(now - clock.origin_us);
+    if (!allowed.contains(fallback)) {
+        fallback = allowed.contains(44) ? uint8_t{44} : (allowed.contains(6) ? uint8_t{6} : uint8_t{0});
+    }
     Channels channels;
     if (sync) channels = sync->channels;
     else channels.fill(fallback);
@@ -110,26 +109,27 @@ Channels local_channels(const Timeline& clock, const Peer* sync, const Peer* des
         const size_t shift = (destination->clock.slot(now) + 16 - clock.slot(now)) % 16;
         for (size_t i = 0; i < channels.size(); ++i) {
             const auto ch = destination->channels[(i + shift) % 16];
-            if (supported(ch)) channels[i] = ch;
+            if (allowed.contains(ch)) channels[i] = ch;
         }
     }
     for (auto& ch : channels) {
         if (ch == 0 && fill_idle) ch = fallback;
-        if (!supported(ch)) ch = 0;
+        if (!allowed.contains(ch)) ch = 0;
     }
     return channels;
 }
 
 SlotWindow radio_window(const Timeline& clock, const Channels& channels, const Peer* destination,
-                        int64_t now, size_t max_depth) {
+                        int64_t now, size_t max_depth, AllowedChannels allowed) {
     if (destination && destination->fresh_schedule(now)) {
         const uint8_t ch = destination->channels[destination->clock.slot(now)];
-        if (supported(ch)) {
+        if (allowed.contains(ch)) {
             return {ch, destination->clock.can_send(destination->channels, now, ch),
                     destination->clock.tx_limit(destination->channels, now, ch, max_depth)};
         }
     }
     const uint8_t ch = channels[clock.slot(now)];
+    if (!allowed.contains(ch)) return {0, false, 0};
     return {ch, clock.can_send(channels, now, ch), clock.tx_limit(channels, now, ch, max_depth)};
 }
 

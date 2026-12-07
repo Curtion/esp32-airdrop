@@ -342,6 +342,16 @@ void test_awdl_channel_switch_window() {
     TEST_ASSERT_EQUAL_UINT8(44, w_fallback.channel);
     TEST_ASSERT_TRUE(w_fallback.can_send);
     TEST_ASSERT_EQUAL_UINT(4, w_fallback.tx_limit);
+    // Non-social non-DFS 5 GHz channel (ch 48) is followed at full depth; DFS ch 52 falls back.
+    dest.channels[6] = 48;
+    dest.channels[7] = 52;
+    const auto w_48 = radio_window(clock, sync_ch, &dest, dest.clock.origin_us + 6 * eaw_us + guard_us, 4);
+    TEST_ASSERT_EQUAL_UINT8(48, w_48.channel);
+    TEST_ASSERT_TRUE(w_48.can_send);
+    TEST_ASSERT_EQUAL_UINT(4, w_48.tx_limit);
+    const auto w_dfs = radio_window(clock, sync_ch, &dest, dest.clock.origin_us + 7 * eaw_us + guard_us, 4);
+    TEST_ASSERT_EQUAL_UINT8(44, w_dfs.channel);
+    TEST_ASSERT_TRUE(w_dfs.can_send);
 }
 
 }  // namespace
