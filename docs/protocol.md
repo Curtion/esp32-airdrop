@@ -78,7 +78,6 @@
 | `0x05` | `BUSY` | 已有活动**传输**进行中，拒绝并发操作 |
 | `0x06` | `TIMEOUT` | 等待响应、唤醒或对端操作超时 |
 | `0x07` | `CRC_ERROR` | 帧级或文件/归档级 CRC-32 校验失败 |
-| `0x08` | `INCOMPLETE` | `RECV_PROBE` 校验显示**归档**尚未完整，继续等待 |
 | `0x09` | `STORAGE_ERROR` | **上位机**磁盘写入、解压或发布失败 |
 | `0x0A` | `PEER_UNREACHABLE` | 无法唤醒或连接目标**苹果设备**（BLE/TCP/TLS 失败） |
 | `0x0B` | `PEER_REJECTED` | **苹果设备**拒绝 `/Ask` 或 `/Upload` 返回非 HTTP 200 |
@@ -108,7 +107,7 @@
 
 ---
 
-## 4. 消息类型总览（共 24 条）
+## 4. 消息类型总览（共 23 条）
 
 | Type | 名称 | 方向 | `header.id` | 说明 |
 | ---: | --- | --- | --- | --- |
@@ -127,9 +126,8 @@
 | `0x11` | `PEER_LIST` | 桥接器 → 上位机 | `0` | 可见**苹果设备**列表全量快照 |
 | `0x20` | `RECV_BEGIN` | 桥接器 → 上位机 | `transfer_id` | 开始**接收**一份**归档** |
 | `0x21` | `RECV_DATA` | 桥接器 → 上位机 | `transfer_id` | **归档**原始数据块 |
-| `0x22` | `RECV_PROBE` | 桥接器 → 上位机 | `transfer_id` | 缺 HTTP 结束块时的完整性探测 |
-| `0x23` | `RECV_END` | 桥接器 → 上位机 | `transfer_id` | **归档**发送完毕，请求提交发布 |
-| `0x24` | `RECV_ACK` | 上位机 → 桥接器 | `transfer_id` | 探测或正式提交的确认结果 |
+| `0x23` | `RECV_END` | 桥接器 → 上位机 | `transfer_id` | HTTP 上传体结束，请求核验提交 |
+| `0x24` | `RECV_ACK` | 上位机 → 桥接器 | `transfer_id` | 接收提交或失败确认结果 |
 | `0x30` | `SEND_START` | 上位机 → 桥接器 | `transfer_id` | 发起单文件**发送** |
 | `0x31` | `SEND_STATE` | 桥接器 → 上位机 | `transfer_id` | **发送**阶段变化与终态通知 |
 | `0x32` | `SEND_CREDIT` | 桥接器 → 上位机 | `transfer_id` | 累积可发送偏移窗口授权 |
@@ -272,22 +270,24 @@
 #### `0x21 RECV_DATA`（桥接器 → 上位机，`1..max_payload` 字节）
 - 原始**归档**（dvzip/gzip + CPIO）字节流，严格保序。
 
-#### `0x22 RECV_PROBE` / `0x23 RECV_END`（桥接器 → 上位机，12 字节）
+#### `0x23 RECV_END`（桥接器 → 上位机，12 字节）
 | 偏移 | 字节 | 字段 | 类型 | 说明 |
 | ---: | ---: | --- | --- | --- |
 | 0 | 8 | `total_bytes` | `u64` | 累计已发送的 `RECV_DATA` 净字节数 |
 | 8 | 4 | `crc32` | `u32` | 累计所有 `RECV_DATA` 载荷的 IEEE CRC-32 |
 
-- `RECV_PROBE`：仅检查已收暂存**归档**是否完整可解，**严禁提前发布文件**。
-- `RECV_END`：校验并解压发布文件至输出目录（同名文件按 `name (1).ext` 编号不覆盖），完成后回 `RECV_ACK`。
+- 当 HTTP 上传体正常结束（收到 chunked `0\r\n\r\n` 或读满 `Content-Length`）且**上位机**尚未主动提交时，**桥接器**排空缓冲并发送 `RECV_END`。**上位机**核验字节数与 CRC-32、确认**归档**完整后原子发布文件并回复 `RECV_ACK`。
 
 #### `0x24 RECV_ACK`（上位机 → 桥接器，8 字节）
 | 偏移 | 字节 | 字段 | 类型 | 说明 |
 | ---: | ---: | --- | --- | --- |
-| 0 | 1 | `flags` | `u8` | `bit0 = IS_PROBE`（`1` 响应 `RECV_PROBE`，`0` 响应 `RECV_END`） |
-| 1 | 1 | `status` | `u8` | `OK` / `INCOMPLETE`（仅探测用）/ `CRC_ERROR` / `STORAGE_ERROR` 等 |
-| 2 | 2 | `file_count` | `u16` | 校验通过或已发布的文件个数（失败或未完整时为 `0`） |
+| 0 | 1 | `flags` | `u8` | 保留字段，v1 必须置 `0` |
+| 1 | 1 | `status` | `u8` | `OK` / `CRC_ERROR` / `STORAGE_ERROR` 等 |
+| 2 | 2 | `file_count` | `u16` | 已发布的文件个数（失败时为 `0`） |
 | 4 | 4 | `crc32` | `u32` | 回显本次核验的**归档** CRC-32 |
+
+- **上位机**在流式解码 chunked 上传（`content_length == 0`）时，一旦读到合法 CPIO `TRAILER!!!` 且当前压缩块/gzip 流校验通过，可不等待 `RECV_END`，直接原子发布文件并主动发送 `RECV_ACK(OK)`（若写串口失败则回滚已发布文件）；**桥接器**核对已转发字节与 `crc32` 一致后立刻停止等待后续 HTTP 数据并返回 HTTP `200 OK`（`Connection: close`）。流式解码中途发现坏校验、非法路径或磁盘错误时，同样可立即发送失败 `RECV_ACK` 提前中止上传。
+- 定长上传（`content_length > 0`）须等 `RECV_END` 校验总长与 CRC-32 后再发布并回复 `RECV_ACK`。
 
 ---
 
@@ -376,7 +376,7 @@ sequenceDiagram
     H->>B: GOODBYE(id=m)
 ```
 
-### 6.2 接收流程（含缺 HTTP 结束块探测）
+### 6.2 接收流程（流式解码与主动提交）
 
 ```mermaid
 sequenceDiagram
@@ -387,23 +387,24 @@ sequenceDiagram
     A->>B: POST /Ask (TLS)
     Note over B: 有活动会话且空闲则自动 200 OK；无会话或传输忙则 503
     B-->>A: HTTP 200 OK
-    A->>B: POST /Upload (dvzip+CPIO 流)
+    A->>B: POST /Upload (dvzip/gzip + CPIO 流)
     B->>H: RECV_BEGIN(id=0x80000001, peer_mac, expected_files, content_length, expected_size)
 
-    loop 流式转发 (USB IN 硬件 NAK 背压)
+    loop 流式转发与边收边解 (USB IN 硬件 NAK 背压)
         B->>H: RECV_DATA(id=0x80000001, <=4096B)
+        Note over H: 流式解压到输出目录隐藏暂存目录（期间独立心跳照常发送）
     end
 
-    opt HTTP chunked 读超时且尚未收到关闭块
-        B->>H: RECV_PROBE(id=0x80000001, total_bytes, crc32)
-        Note over H: 仅校验暂存归档完整性，不发布
-        H-->>B: RECV_ACK(id=0x80000001, IS_PROBE=1, OK, file_count, crc32)
+    alt chunked 且上位机先解码到 CPIO TRAILER!!!（如 iPhone 省略 0\r\n\r\n）
+        Note over H: 校验压缩块完整并原子发布文件
+        H-->>B: RECV_ACK(id=0x80000001, flags=0, OK, file_count, crc32)
+        B-->>A: HTTP 200 OK (Connection: close)
+    else HTTP 收到 0\r\n\r\n 或读满 Content-Length
+        B->>H: RECV_END(id=0x80000001, total_bytes, crc32)
+        Note over H: 校验总长/CRC 并原子发布文件
+        H-->>B: RECV_ACK(id=0x80000001, flags=0, OK, file_count, crc32)
+        B-->>A: HTTP 200 OK
     end
-
-    B->>H: RECV_END(id=0x80000001, total_bytes, crc32)
-    Note over H: 校验 CRC/SHA256、解压 CPIO 并发布文件（期间独立心跳 PING 照常发送）
-    H-->>B: RECV_ACK(id=0x80000001, IS_PROBE=0, OK, file_count, crc32)
-    B-->>A: HTTP 200 OK
 ```
 
 ### 6.3 发送流程（含滑动信用窗口与随时取消）

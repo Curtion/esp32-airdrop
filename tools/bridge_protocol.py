@@ -29,7 +29,6 @@ class Type(IntEnum):
     PEER_LIST = 0x11
     RECV_BEGIN = 0x20
     RECV_DATA = 0x21
-    RECV_PROBE = 0x22
     RECV_END = 0x23
     RECV_ACK = 0x24
     SEND_START = 0x30
@@ -49,7 +48,6 @@ class Status(IntEnum):
     BUSY = 5
     TIMEOUT = 6
     CRC_ERROR = 7
-    INCOMPLETE = 8
     STORAGE_ERROR = 9
     PEER_UNREACHABLE = 10
     PEER_REJECTED = 11

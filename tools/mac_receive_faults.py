@@ -20,15 +20,20 @@ def verify(address, mode):
     scope = socket.if_nametoindex("awdl0")
     archive = gzip.compress(member("fixture.txt", b"bridge receive fixture\n") +
                             member("TRAILER!!!", mode=0), mtime=0)
-    split = len(archive) // 2 if mode in ("probe-resume", "blocked") else len(archive)
+    split = len(archive) // 2 if mode in ("omit-end-resume", "blocked") else len(archive)
     first = archive[:split]
     with connect(address, scope) as upload:
-        headers = (f"POST /Upload HTTP/1.1\r\nHost: [{address}]\r\n"
-                   "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n").encode("ascii")
-        upload.sendall(headers + chunk(first) + (b"0\r\n\r\n" if mode == "normal" else b""))
+        if mode == "fixed":
+            headers = (f"POST /Upload HTTP/1.1\r\nHost: [{address}]\r\n"
+                       f"Content-Length: {len(archive)}\r\nConnection: close\r\n\r\n").encode("ascii")
+            upload.sendall(headers + archive)
+        else:
+            headers = (f"POST /Upload HTTP/1.1\r\nHost: [{address}]\r\n"
+                       "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n").encode("ascii")
+            upload.sendall(headers + chunk(first) + (b"0\r\n\r\n" if mode == "normal" else b""))
         print("SENT", len(first), zlib.crc32(first), len(archive), zlib.crc32(archive), flush=True)
 
-        if mode == "probe-resume":
+        if mode == "omit-end-resume":
             wait_for_host("RESUME")
             upload.sendall(chunk(archive[split:]) + b"0\r\n\r\n")
 
@@ -57,7 +62,7 @@ def verify(address, mode):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("address", type=ipaddress.IPv6Address)
-    parser.add_argument("mode", choices=("normal", "probe-complete", "probe-resume", "blocked"))
+    parser.add_argument("mode", choices=("normal", "fixed", "omit-end-complete", "omit-end-resume", "blocked"))
     args = parser.parse_args()
     if not args.address.is_link_local:
         parser.error("expected a link-local bridge IPv6 address")

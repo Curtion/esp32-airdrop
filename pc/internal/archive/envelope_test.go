@@ -27,8 +27,8 @@ func TestGzipEnvelopeMatchesReferenceForHeaderFlagsAndLongOptionalFields(t *test
 	for _, tc := range []struct {
 		wire []byte
 		want error
-	}{{good, nil}, {broken, ErrIntegrity}, {reserved, ErrIntegrity}, {reserved[:4], ErrIntegrity}, {good[:1024], ErrIncomplete}} {
-		n, err := Probe(context.Background(), wireFile(t, tc.wire))
+	}{{good, nil}, {broken, ErrIntegrity}, {reserved, ErrIntegrity}, {reserved[:4], ErrIntegrity}, {good[:1024], ErrInvalid}} {
+		n, err := validate(context.Background(), bytes.NewReader(tc.wire), true)
 		if !errors.Is(err, tc.want) || tc.want == nil && n != 1 {
 			t.Fatalf("flags %x length %d: count %d, got %v want %v", tc.wire[3], len(tc.wire), n, err, tc.want)
 		}

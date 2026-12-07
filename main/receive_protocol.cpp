@@ -46,15 +46,13 @@ std::array<uint8_t, 12> ArchiveDigest::summary() const {
     return bytes;
 }
 
-std::optional<Status> ArchiveDigest::ack_status(Type request, std::span<const uint8_t> ack) const {
-    const bool probe = request == Type::recv_probe;
-    if (ack.size() != 8 || ack[0] != static_cast<uint8_t>(probe)) return {};
+std::optional<Status> ArchiveDigest::ack_status(std::span<const uint8_t> ack) const {
+    if (ack.size() != 8 || ack[0] != 0) return {};
     const auto status = static_cast<Status>(ack[1]);
-    if (status == Status::incomplete && !probe) return Status::invalid_arg;
-    if (status != Status::ok && status != Status::incomplete) return status;
+    if (status != Status::ok) return status;
     uint32_t echoed = 0;
     for (size_t i = 0; i < 4; ++i) echoed |= uint32_t(ack[4 + i]) << (8 * i);
-    return echoed == checksum_ ? status : Status::crc_error;
+    return count_ && echoed == checksum_ ? Status::ok : Status::crc_error;
 }
 
 }  // namespace bridge

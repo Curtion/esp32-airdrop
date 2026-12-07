@@ -1,4 +1,4 @@
-"""Verify receive probing, ACK deadlines and fault recovery on the trusted USB bridge."""
+"""Verify streaming receive commit, ACK deadlines and fault recovery on the trusted USB bridge."""
 
 import argparse
 from pathlib import Path
@@ -7,7 +7,6 @@ import subprocess
 import sys
 import tempfile
 import time
-from unittest.mock import patch
 
 from .bridge_protocol import Frame, Status, Type, encode
 from .bridge_receive import Receiver
@@ -16,9 +15,9 @@ from .check_usb_session import check, expect_no_session
 from .mac_fixture import interactive_mac_fixture, link_local, ssh_to_mac
 
 
-CASES = ("probe-complete", "probe-resume", "slow-ack", "heartbeat-loss",
+CASES = ("omit-end-complete", "omit-end-resume", "slow-ack", "heartbeat-loss",
          "crc-reject", "storage-reject", "cancel", "usb-crc", "ack-deadline")
-SUCCESS = {"probe-complete", "probe-resume", "slow-ack", "recovery"}
+SUCCESS = {"omit-end-complete", "omit-end-resume", "slow-ack", "recovery"}
 CONTENTS = b"bridge receive fixture\n"
 
 
@@ -48,9 +47,9 @@ class FixtureBridge(BridgeConnection):
 
     last_ack = None
 
-    def ack_receive(self, transfer_id, *, probe, status, files, crc):
-        super().ack_receive(transfer_id, probe=probe, status=status, files=files, crc=crc)
-        self.last_ack = (transfer_id, probe, status, files, crc)
+    def ack_receive(self, transfer_id, *, status, files, crc):
+        super().ack_receive(transfer_id, status=status, files=files, crc=crc)
+        self.last_ack = (transfer_id, status, files, crc)
 
 
 def phase(mac, message):
@@ -65,7 +64,6 @@ def wait_frame(bridge, receiver, expected, transfer_id=None, timeout=30):
             raise ValueError("bridge restarted during the receive check")
         if frame.id == 0:
             continue
-        # A final negative ACK may already have closed its local Receiver.
         if transfer_id is None and frame.type == Type.TRANSFER_ABORT:
             continue
         check(transfer_id is None or frame.id == transfer_id, f"unexpected transfer ID {frame.id:#x}")
@@ -78,17 +76,17 @@ def wait_frame(bridge, receiver, expected, transfer_id=None, timeout=30):
     raise TimeoutError(f"timed out waiting for {expected.name}")
 
 
-def handle_ack(bridge, receiver, frame, *, probe, status):
+def handle_ack(bridge, receiver, frame, *, status):
     bridge.last_ack = None
     receiver.handle(frame)
-    expected = (frame.id, probe, status, int(status == Status.OK), receiver.crc)
+    expected = (frame.id, status, int(status == Status.OK), receiver.crc)
     check(bridge.last_ack == expected, f"expected RECV_ACK {expected}, received {bridge.last_ack}")
 
 
 def check_summary(frame, receiver, expected):
     check(frame.payload == struct.pack("<QI", *expected),
           f"{Type(frame.type).name} disagrees with paired Mac's byte count or CRC")
-    check((receiver.total, receiver.crc) == expected, "staged USB data differs from the source")
+    check((receiver.total, receiver.crc) == expected, "received USB data differs from the source")
 
 
 def run_transfer(case, bridge, port, ssh, address, work):
@@ -98,12 +96,17 @@ def run_transfer(case, bridge, port, ssh, address, work):
     if case == "storage-reject":
         target = work / "existing-file"
         target.write_bytes(b"sentinel")
-    spool = work / "temporary"
-    spool.mkdir()
-    mode = case if case.startswith("probe-") else "blocked" if case in ("cancel", "usb-crc") else "normal"
+    if case in ("omit-end-complete", "omit-end-resume"):
+        mode = case
+    elif case in ("cancel", "usb-crc"):
+        mode = "blocked"
+    elif case in ("slow-ack", "heartbeat-loss", "ack-deadline", "crc-reject"):
+        mode = "fixed"
+    else:
+        mode = "normal"
     before = bridge.get_stats()
     check(before.active_transfer == 0, "bridge was busy before /Upload")
-    with (patch.object(tempfile, "tempdir", str(spool)), Receiver(bridge, target) as receiver,
+    with (Receiver(bridge, target) as receiver,
           interactive_mac_fixture(ssh, "mac_receive_faults.py", address, mode,
                                   imports=("mac_discover.py", "mac_receive_gate.py"),
                                   timeout=170 if case == "ack-deadline" else 75) as mac):
@@ -112,18 +115,34 @@ def run_transfer(case, bridge, port, ssh, address, work):
         first_size, first_crc, full_size, full_crc = map(int, sent[1:])
         begin = wait_frame(bridge, receiver, Type.RECV_BEGIN)
         check(begin.id >= 0x80000001 and len(begin.payload) == 24, "invalid RECV_BEGIN")
-        check(struct.unpack_from("<Q", begin.payload, 8)[0] == 0, "expected chunked upload length zero")
+        expected_len = full_size if mode == "fixed" else 0
+        check(struct.unpack_from("<Q", begin.payload, 8)[0] == expected_len, "unexpected upload length")
         receiver.handle(begin)
-        if mode.startswith("probe-"):
-            probe = wait_frame(bridge, receiver, Type.RECV_PROBE, begin.id)
-            check_summary(probe, receiver, (first_size, first_crc))
-            status = Status.INCOMPLETE if mode == "probe-resume" else Status.OK
-            handle_ack(bridge, receiver, probe, probe=True, status=status)
-            check(not receiver.published and not any(output.iterdir()), "published on a probe ACK")
-            if mode == "probe-resume":
-                phase(mac, "RESUME")
 
-        if mode == "blocked":
+        if mode == "omit-end-complete":
+            bridge.last_ack = None
+            deadline = time.monotonic() + 5
+            while not receiver.published and time.monotonic() < deadline:
+                receiver.handle(wait_frame(bridge, receiver, Type.RECV_DATA, begin.id, timeout=5))
+            check(receiver.published, "chunked archive without zero chunk did not commit proactively")
+            check((receiver.total, receiver.crc) == (full_size, full_crc), "streamed data differs from source")
+            check(bridge.last_ack == (begin.id, Status.OK, 1, full_crc), f"unexpected ACK {bridge.last_ack}")
+        elif mode == "omit-end-resume":
+            while receiver.total < first_size:
+                receiver.handle(wait_frame(bridge, receiver, Type.RECV_DATA, begin.id, timeout=5))
+            check((receiver.total, receiver.crc) == (first_size, first_crc), "prefix mismatch")
+            check(not receiver.published and not any(p for p in output.iterdir() if not p.name.startswith(".")),
+                  "published before trailer")
+            phase(mac, "RESUME")
+            bridge.last_ack = None
+            deadline = time.monotonic() + 10
+            while not receiver.published and time.monotonic() < deadline:
+                frame = bridge.next_event(max(0, deadline - time.monotonic()))
+                if frame.id == begin.id and frame.type in (Type.RECV_DATA, Type.RECV_END):
+                    receiver.handle(frame)
+            check(receiver.published and bridge.last_ack == (begin.id, Status.OK, 1, full_crc),
+                  f"resumed upload did not commit: {bridge.last_ack}")
+        elif mode == "blocked":
             while receiver.total < first_size:
                 receiver.handle(wait_frame(bridge, receiver, Type.RECV_DATA, begin.id, timeout=5))
             check((receiver.total, receiver.crc) == (first_size, first_crc) and first_size < full_size,
@@ -139,6 +158,24 @@ def run_transfer(case, bridge, port, ssh, address, work):
                 abort = wait_frame(bridge, receiver, Type.TRANSFER_ABORT, begin.id, timeout=4)
                 check(abort.payload == bytes([Status.ABORTED]), "host cancellation reason changed")
                 receiver.handle(abort)
+        elif case == "storage-reject":
+            bridge.last_ack = None
+            deadline = time.monotonic() + 5
+            while bridge.last_ack is None and time.monotonic() < deadline:
+                frame = bridge.next_event(max(0, deadline - time.monotonic()))
+                if frame.id == begin.id and frame.type in (Type.RECV_DATA, Type.RECV_END):
+                    receiver.handle(frame)
+            check(bridge.last_ack and bridge.last_ack[1] == Status.STORAGE_ERROR,
+                  f"expected STORAGE_ERROR ACK, got {bridge.last_ack}")
+        elif mode == "normal":
+            bridge.last_ack = None
+            deadline = time.monotonic() + 10
+            while not receiver.published and time.monotonic() < deadline:
+                frame = bridge.next_event(max(0, deadline - time.monotonic()))
+                if frame.id == begin.id and frame.type in (Type.RECV_DATA, Type.RECV_END):
+                    receiver.handle(frame)
+            check(receiver.published and bridge.last_ack == (begin.id, Status.OK, 1, full_crc),
+                  f"recovery upload failed: {bridge.last_ack}")
         else:
             end = wait_frame(bridge, receiver, Type.RECV_END, begin.id)
             end_time = time.monotonic()
@@ -146,7 +183,7 @@ def run_transfer(case, bridge, port, ssh, address, work):
             if case in ("heartbeat-loss", "ack-deadline"):
                 if case == "heartbeat-loss":
                     bridge.stop_keepalive()
-                    bridge.ping()  # Anchor the inactivity timer with the final outgoing frame.
+                    bridge.ping()
                     start, seconds = time.monotonic(), 15
                 else:
                     start, seconds = end_time, 120
@@ -166,16 +203,14 @@ def run_transfer(case, bridge, port, ssh, address, work):
                     check(bridge.heartbeat_count >= beats + 3, "missed the independent 5s heartbeats")
                 phase(mac, "CHECK_PENDING")
                 check(mac.stdout.readline().strip() == "PENDING", "sender did not wait for final ACK")
-                check(not any(output.iterdir()), "file appeared before final ACK handling")
+                check(not any(p for p in output.iterdir() if not p.name.startswith(".")),
+                      "file appeared before final ACK handling")
                 if case == "crc-reject":
-                    # Simulate the host seeing a digest that disagrees with its staged bytes.
                     end = Frame(end.type, end.id, struct.pack("<QI", full_size, full_crc ^ 1))
                     status = Status.CRC_ERROR
-                elif case == "storage-reject":
-                    status = Status.STORAGE_ERROR
                 else:
                     status = Status.OK
-                handle_ack(bridge, receiver, end, probe=False, status=status)
+                handle_ack(bridge, receiver, end, status=status)
 
         phase(mac, "RESULT")
         result = mac.stdout.readline().strip()
@@ -191,7 +226,6 @@ def run_transfer(case, bridge, port, ssh, address, work):
             if case == "storage-reject":
                 check(target.read_bytes() == b"sentinel", "storage failure changed the existing file")
         check(receiver.transfer_id is None, "host still holds a receive transfer")
-        check(not any(spool.iterdir()), "temporary archive survived a terminal transfer")
 
     after = bridge.get_stats()
     check(after.active_transfer == 0, "bridge did not release receive transfer")
@@ -217,7 +251,6 @@ def main():
                 caps = bridge.open_session()
                 check(caps.mac != bytes(6) and not caps.mac[0] & 1, "invalid bridge AWDL MAC")
                 address = link_local(caps.mac)
-                # Startup events may already be queued before OPEN on a freshly flashed bridge.
                 try:
                     while True:
                         bridge.next_event(timeout=0)

@@ -98,7 +98,7 @@ def verify(bridge, ssh, sizes, output, *, caps=None, pause_consumer=False):
                         entry = Log.decode(frame.payload)
                         print(f"{entry.module.name} {entry.text}", flush=True)
                     receiver.handle(frame)
-                    if frame.type == Type.RECV_END and receiver.published:
+                    if finished is None and receiver.published:
                         finished = time.monotonic()
                 if proc.poll() is None:
                     raise TimeoutError("native picker timed out")

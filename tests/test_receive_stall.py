@@ -128,9 +128,7 @@ class ReceiveStallTests(unittest.TestCase):
                 # A small new archive must progress while the old disk call is still blocked.
                 archive = sample_archive()
                 with tempfile.TemporaryDirectory() as output, Receiver(bridge, output, report=lambda _: None) as receiver:
-                    summary = struct.pack("<QI", len(archive), zlib.crc32(archive))
-                    for frame in (Frame(Type.RECV_BEGIN, new, bytes(24)), Frame(Type.RECV_DATA, new, archive),
-                                  Frame(Type.RECV_END, new, summary)):
+                    for frame in (Frame(Type.RECV_BEGIN, new, bytes(24)), Frame(Type.RECV_DATA, new, archive)):
                         port.responses.put(encode(frame))
                         actual = bridge.next_event()
                         self.assertEqual(actual, frame)

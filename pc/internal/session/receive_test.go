@@ -57,16 +57,16 @@ func checksumRequest(data []byte) []byte {
 	return binary.LittleEndian.AppendUint32(p, crc32.ChecksumIEEE(data))
 }
 
-func wantAck(t *testing.T, b *simulator.Bridge, probe, status byte, count uint16, data []byte) {
+func wantAck(t *testing.T, b *simulator.Bridge, status byte, count uint16, data []byte) {
 	t.Helper()
 	frames := b.Received()
 	f := frames[len(frames)-1]
-	if f.Type != wire.RecvAck || f.ID != receiveID || len(f.Payload) != 8 || f.Payload[0] != probe || f.Payload[1] != status || binary.LittleEndian.Uint16(f.Payload[2:4]) != count || binary.LittleEndian.Uint32(f.Payload[4:]) != crc32.ChecksumIEEE(data) {
+	if f.Type != wire.RecvAck || f.ID != receiveID || len(f.Payload) != 8 || f.Payload[0] != 0 || f.Payload[1] != status || binary.LittleEndian.Uint16(f.Payload[2:4]) != count || binary.LittleEndian.Uint32(f.Payload[4:]) != crc32.ChecksumIEEE(data) {
 		t.Fatalf("wrong receive acknowledgment: %+v", f)
 	}
 }
 
-func TestIncompleteProbeResumesAndReportsResolvedPeerWithBothFiles(t *testing.T) {
+func TestChunkedReceiveCommitsImmediatelyWithoutEndAndReportsResolvedPeer(t *testing.T) {
 	dir, save := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(save, "图片.txt"), []byte("已有"), 0600); err != nil {
 		t.Fatal(err)
@@ -81,8 +81,6 @@ func TestIncompleteProbeResumesAndReportsResolvedPeerWithBothFiles(t *testing.T)
 		data := dvzipMembers("a/图片.txt", "b/图片.txt")
 		beginReceive(t, b, 2, 0, 20)
 		emitReceive(t, b, wire.RecvData, data[:7])
-		emitReceive(t, b, wire.RecvProbe, checksumRequest(data[:7]))
-		wantAck(t, b, 1, wire.StatusIncomplete, 0, data[:7])
 		c.RefreshPeers(true)
 		synctest.Wait()
 		if count(b, wire.RefreshPeers) != 0 {
@@ -94,11 +92,14 @@ func TestIncompleteProbeResumesAndReportsResolvedPeerWithBothFiles(t *testing.T)
 		}
 		synctest.Wait()
 		if a := c.Snapshot().Active; a == nil || a.Total != 20 || a.Peer.DisplayName() != "Mac mini" {
-			t.Fatalf("resume telemetry = %+v", a)
+			t.Fatalf("mid-stream telemetry = %+v", a)
 		}
+		if entries, err := os.ReadDir(save); err != nil || len(entries) != 1 {
+			t.Fatalf("published before trailer: %v %v", entries, err)
+		}
+		// Remaining bytes complete TRAILER!!! — host must commit proactively without RECV_END.
 		emitReceive(t, b, wire.RecvData, data[7:])
-		emitReceive(t, b, wire.RecvEnd, checksumRequest(data))
-		wantAck(t, b, 0, wire.StatusOK, 2, data)
+		wantAck(t, b, wire.StatusOK, 2, data)
 		s := c.Snapshot()
 		if s.LastOutcome == nil || s.LastOutcome.Name != "图片 (1).txt" || s.LastOutcome.FileCount != 2 || s.LastOutcome.Bytes != uint64(len(data)) || s.LastOutcome.Paths[1] != filepath.Join(save, "图片 (2).txt") {
 			t.Fatalf("terminal %+v", s.LastOutcome)
@@ -146,13 +147,11 @@ func TestReceivePublishesOnlyAfterFinalChecksumAndRetainsChosenDirectory(t *test
 			t.Fatalf("begin %+v", s)
 		}
 		emitReceive(t, b, wire.RecvData, data)
-		emitReceive(t, b, wire.RecvProbe, checksumRequest(data))
-		wantAck(t, b, 1, wire.StatusOK, 1, data)
-		if entries, err := os.ReadDir(save); len(entries) != 0 || err != nil && !os.IsNotExist(err) {
-			t.Fatalf("probe published %v: %v", entries, err)
+		if _, err := os.Stat(filepath.Join(save, "照片.txt")); !os.IsNotExist(err) {
+			t.Fatalf("fixed-length receive published before RECV_END: %v", err)
 		}
 		emitReceive(t, b, wire.RecvEnd, checksumRequest(data))
-		wantAck(t, b, 0, wire.StatusOK, 1, data)
+		wantAck(t, b, wire.StatusOK, 1, data)
 		if got, err := os.ReadFile(filepath.Join(save, "照片.txt")); string(got) != "苹果文件" || err != nil {
 			t.Fatalf("saved %q %v", got, err)
 		}
@@ -234,7 +233,7 @@ func TestPausedSpoolResumesSameArchiveWithHeartbeatStatsAndBusy(t *testing.T) {
 		}
 		resume()
 		synctest.Wait()
-		wantAck(t, b, 0, wire.StatusOK, 1, data)
+		wantAck(t, b, wire.StatusOK, 1, data)
 		saved, err := os.ReadFile(filepath.Join(save, name))
 		if err != nil || !bytes.Equal(content, saved) {
 			t.Fatalf("resumed file %d bytes, %v", len(saved), err)

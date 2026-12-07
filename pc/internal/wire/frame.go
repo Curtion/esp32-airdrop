@@ -29,7 +29,6 @@ const (
 	PeerList      = 0x11
 	RecvBegin     = 0x20
 	RecvData      = 0x21
-	RecvProbe     = 0x22
 	RecvEnd       = 0x23
 	RecvAck       = 0x24
 	SendStart     = 0x30

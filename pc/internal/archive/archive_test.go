@@ -7,8 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io"
 	"testing"
 )
 
@@ -41,24 +40,22 @@ func dv(raw []byte, stored bool) []byte {
 	head := binary.BigEndian.AppendUint32(nil, flag|uint32(buf.Len()))
 	return append(head, buf.Bytes()...)
 }
-func wireFile(t *testing.T, data []byte) string {
-	t.Helper()
-	p := filepath.Join(t.TempDir(), "received.archive")
-	if err := os.WriteFile(p, data, 0600); err != nil {
-		t.Fatal(err)
+
+func validate(ctx context.Context, src io.Reader, exact bool) (int, error) {
+	stream, err := openStream(ctx, src)
+	if err != nil {
+		return 0, err
 	}
-	return p
+	return members(ctx, stream, exact, func(_ string, size int64, r io.Reader) error {
+		_, err := io.CopyN(io.Discard, r, size)
+		return err
+	})
 }
 
-func TestProbeCountsRegularMembersWithoutCreatingFiles(t *testing.T) {
+func TestValidateCountsRegularMembersWithoutCreatingFiles(t *testing.T) {
 	raw := bytes.Join([][]byte{member(".", nil, 0040755), regular("./旅行/照片.jpg", "photo"), regular("empty", ""), trailer, make([]byte, 16)}, nil)
-	wire := wireFile(t, gz(raw))
-	n, err := Probe(context.Background(), wire)
+	n, err := validate(context.Background(), bytes.NewReader(gz(raw)), true)
 	if err != nil || n != 2 {
 		t.Fatalf("count=%d err=%v", n, err)
-	}
-	entries, err := os.ReadDir(filepath.Dir(wire))
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("probe left unexpected entries: %v, %v", entries, err)
 	}
 }

@@ -71,7 +71,6 @@ const (
 	StatusBusy               = 5
 	StatusTimeout            = 6
 	StatusCRCError           = 7
-	StatusIncomplete         = 8
 	StatusStorageError       = 9
 	StatusPeerUnreachable    = 10
 	StatusPeerRejected       = 11

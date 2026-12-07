@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -18,12 +17,14 @@ import (
 const archiveLimit = 1 << 30
 
 // Keep roughly 1 MiB of receive data ahead of a temporarily slow disk. Short
-// wire frames share batches; probe and final frames remain ordered barriers.
+// wire frames share batches; final frames remain ordered barriers.
 const receiveQueueDepth = 64
 const receiveBatchBytes = 16 << 10
 
-// A single worker owns the spool and processes the transfer's frames in wire
-// order. Only the dispatcher can acknowledge or abort the transfer.
+var errWireChecksum = errors.New("archive length or CRC mismatch")
+
+// A single worker decodes and stages the incoming archive in wire order. Only
+// the dispatcher can acknowledge or abort the transfer.
 type receiveJob struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
@@ -86,7 +87,7 @@ func (r *runtime) beginReceive(f wire.Frame) {
 	r.rx = job
 	// A cancelled job may still be inside an OS disk operation. Give one
 	// worker at a time ownership of disk I/O so repeated cancellations
-	// cannot accumulate blocked workers, open spools or publication handles.
+	// cannot accumulate blocked workers or publication handles.
 	r.rxWorkers.Go(func() {
 		select {
 		case r.receiveSlot <- struct{}{}:
@@ -113,8 +114,6 @@ func (r *runtime) queueReceive(f wire.Frame) {
 			return
 		}
 		a.Bytes = size
-	case wire.RecvProbe:
-		r.s.Active.Stage = "正在校验归档"
 	case wire.RecvEnd:
 		r.s.Active.Stage = "正在保存文件"
 	}
@@ -212,11 +211,6 @@ func (r *runtime) receiveResult(update receiveReply) {
 		r.lost()
 		return
 	}
-	if f.Type == wire.RecvAck && f.Payload[0] == 1 && (f.Payload[1] == wire.StatusOK || f.Payload[1] == wire.StatusIncomplete) {
-		r.s.Active.Stage = "正在接收"
-		r.publish(r.s)
-		return
-	}
 	r.clearReceive()
 	if len(update.paths) > 0 {
 		r.s.Active.Total = update.fileBytes
@@ -240,74 +234,58 @@ func (j *receiveJob) reply(kind byte, payload []byte, paths []string, fileBytes 
 	}
 }
 
-func (j *receiveJob) run() {
-	spool, err := os.CreateTemp("", "airdrop-recv-*.archive")
-	if err != nil {
-		j.reply(wire.TransferAbort, []byte{wire.StatusStorageError}, nil, 0, "无法创建临时归档，请检查可用空间和权限")
-		return
-	}
-	defer os.Remove(spool.Name())
-	defer spool.Close()
-	var total uint64
-	var sum uint32
-	for j.ctx.Err() == nil {
+type frameStream struct {
+	job    *receiveJob
+	buf    []byte
+	total  uint64
+	sum    uint32
+	ended  bool
+	endErr error
+}
+
+func (s *frameStream) Read(p []byte) (int, error) {
+	for {
+		if len(s.buf) > 0 {
+			n := copy(p, s.buf)
+			s.buf = s.buf[n:]
+			s.total += uint64(n)
+			s.sum = crc32.Update(s.sum, crc32.IEEETable, p[:n])
+			return n, nil
+		}
+		if s.ended {
+			return 0, s.endErr
+		}
 		select {
-		case <-j.ctx.Done():
-			return
-		case f := <-j.frames:
+		case <-s.job.ctx.Done():
+			return 0, s.job.ctx.Err()
+		case f := <-s.job.frames:
 			switch f.Type {
 			case wire.RecvData:
-				n, err := spool.Write(f.Payload)
-				if err != nil || n != len(f.Payload) {
-					j.reply(wire.TransferAbort, []byte{wire.StatusStorageError}, nil, 0, "无法写入临时归档，请检查可用空间和权限")
-					return
+				s.buf = f.Payload
+			case wire.RecvEnd:
+				s.ended = true
+				if len(f.Payload) != 12 || binary.LittleEndian.Uint64(f.Payload) != s.total || binary.LittleEndian.Uint32(f.Payload[8:]) != s.sum || s.job.length != 0 && s.job.length != s.total {
+					s.endErr = errWireChecksum
+				} else {
+					s.endErr = io.EOF
 				}
-				total += uint64(n)
-				sum = crc32.Update(sum, crc32.IEEETable, f.Payload)
-			default:
-				if !j.verify(spool, f, total, sum) {
-					return
-				}
+				return 0, s.endErr
 			}
 		}
 	}
 }
 
-func (j *receiveJob) verify(spool *os.File, f wire.Frame, total uint64, sum uint32) bool {
-	probe := f.Type == wire.RecvProbe
-	var fileBytes uint64
-	ack := func(status byte, count int, paths []string, detail string) error {
-		flags := byte(0)
-		if probe {
-			flags = 1
-		}
-		p := binary.LittleEndian.AppendUint16([]byte{flags, status}, uint16(count))
-		return j.reply(wire.RecvAck, binary.LittleEndian.AppendUint32(p, sum), paths, fileBytes, detail)
+func (j *receiveJob) run() {
+	stream := &frameStream{job: j}
+	ack := func(status byte, count int, paths []string, fileBytes uint64, detail string) error {
+		p := binary.LittleEndian.AppendUint16([]byte{0, status}, uint16(count))
+		return j.reply(wire.RecvAck, binary.LittleEndian.AppendUint32(p, stream.sum), paths, fileBytes, detail)
 	}
-	if len(f.Payload) != 12 || binary.LittleEndian.Uint64(f.Payload) != total || binary.LittleEndian.Uint32(f.Payload[8:]) != sum || !probe && j.length != 0 && j.length != total {
-		ack(wire.StatusCRCError, 0, nil, "归档长度或 CRC 校验失败，请重新发送")
-		return false
-	}
-	var err error
-	if probe {
-		var n int
-		n, err = archive.Probe(j.ctx, spool.Name())
-		if err == nil {
-			return ack(wire.StatusOK, n, nil, "") == nil
-		}
-		if errors.Is(err, archive.ErrIncomplete) {
-			return ack(wire.StatusIncomplete, 0, nil, "") == nil
-		}
-	} else {
-		if err = spool.Close(); err == nil {
-			_, err = archive.Publish(j.ctx, spool.Name(), j.dir, func(paths []string, size uint64) error {
-				fileBytes = size
-				return ack(wire.StatusOK, len(paths), paths, "")
-			})
-		}
-		if err == nil {
-			return false
-		}
+	_, err := archive.Publish(j.ctx, stream, j.length != 0, j.dir, func(paths []string, size uint64) error {
+		return ack(wire.StatusOK, len(paths), paths, size, "")
+	})
+	if err == nil {
+		return
 	}
 	if errors.Is(err, archive.ErrRollback) {
 		// A lost final ACK may already have closed this transfer. Keep any
@@ -315,14 +293,16 @@ func (j *receiveJob) verify(spool *os.File, f wire.Frame, total uint64, sum uint
 		j.log(wire.LogEntry{Level: wire.LevelError, Module: wire.ModuleUSB, Text: "上位机 " + err.Error()})
 	}
 	if j.ctx.Err() != nil {
-		return false
+		return
 	}
 	status := byte(wire.StatusStorageError)
 	detail := "无法验证或保存归档，请检查文件和保存目录"
-	if errors.Is(err, archive.ErrIntegrity) || probe && (errors.Is(err, archive.ErrInvalid) || errors.Is(err, io.ErrUnexpectedEOF)) {
+	if errors.Is(err, errWireChecksum) {
+		status = wire.StatusCRCError
+		detail = "归档长度或 CRC 校验失败，请重新发送"
+	} else if errors.Is(err, archive.ErrIntegrity) {
 		status = wire.StatusCRCError
 		detail = "归档完整性校验失败，请重新发送"
 	}
-	ack(status, 0, nil, detail)
-	return false
+	_ = ack(status, 0, nil, 0, detail)
 }

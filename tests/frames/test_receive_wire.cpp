@@ -109,54 +109,15 @@ void retrying_a_timed_out_read_keeps_partial_chunk_lines_data_and_trailers() {
     }
 }
 
-void only_an_absent_next_chunk_can_finish_a_verified_archive() {
+void chunked_body_without_zero_chunk_or_truncated_content_length_fails() {
     using namespace bridge::http;
-    const std::string header = "POST /Upload HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
-    const std::string chunks = "3\r\nabc\r\n2\r\nde\r\n0\r\nX-Final: 1\r\n\r\n";
-    for (size_t pause = 0; pause < chunks.size(); ++pause) {
-        Stream stream{header + chunks, 1, 0, header.size() + pause};
-        Reader reader(stream);
-        Request request;
-        std::string archive;
-        assert(reader.request(request));
-        const auto outcome = reader.stream_upload(request, 5, append, &archive, [](void*, int error) {
-            assert(error == -123);
-            return ChunkDecision::verified;
-        });
-        if (pause == 8 || pause == 15) {
-            assert(outcome == BodyResult::verified && archive == (pause == 8 ? "abc" : "abcde"));
-        } else {
-            assert(outcome == BodyResult::failed);
-        }
-    }
-}
-
-void an_incomplete_probe_resumes_with_the_same_archive_and_http_reader() {
-    using namespace bridge::http;
-    const std::string first = "POST /Upload HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n";
-    Stream stream{first + "2\r\nde\r\n0\r\n\r\nPOST /Discover HTTP/1.1\r\n\r\n", 1, 0, first.size()};
-    Reader reader(stream);
-    Request request;
-    std::string archive;
-    assert(reader.request(request));
-    const auto result = reader.stream_upload(request, 5, append, &archive, [](void* context, int) {
-        assert(*static_cast<std::string*>(context) == "abc");
-        return ChunkDecision::resume;
-    });
-    assert(result == BodyResult::complete && archive == "abcde");
-    assert(reader.request(request) && request.route == Route::discover);
-}
-
-void content_length_timeout_and_eof_between_chunks_never_probe() {
-    using namespace bridge::http;
-    const auto unexpected = [](void*, int) { assert(false); return ChunkDecision::verified; };
     std::string archive;
     Stream fixed{"ab", 1, 0, 1};
     Reader first(fixed);
     Entity known;
     known.has_length = true;
     known.length = 2;
-    assert(first.stream_upload(known, 2, append, &archive, unexpected) == BodyResult::failed);
+    assert(!first.stream_body(known, 2, append, &archive));
     assert(archive == "a");
 
     archive.clear();
@@ -164,7 +125,7 @@ void content_length_timeout_and_eof_between_chunks_never_probe() {
     Reader second(ended);
     Entity chunked;
     chunked.chunked = true;
-    assert(second.stream_upload(chunked, 1, append, &archive, unexpected) == BodyResult::failed);
+    assert(!second.stream_body(chunked, 1, append, &archive));
     assert(archive == "z");
 }
 
@@ -232,9 +193,7 @@ int main() {
     stream_chunked_upload_accepts_long_sequences_and_preserves_pipeline();
     stream_stops_before_delivering_oversized_or_cancelled_data();
     retrying_a_timed_out_read_keeps_partial_chunk_lines_data_and_trailers();
-    only_an_absent_next_chunk_can_finish_a_verified_archive();
-    an_incomplete_probe_resumes_with_the_same_archive_and_http_reader();
-    content_length_timeout_and_eof_between_chunks_never_probe();
+    chunked_body_without_zero_chunk_or_truncated_content_length_fails();
     ask_extracts_file_count_and_total_uncompressed_bytes();
     ask_discards_the_whole_estimate_when_metadata_is_unknown();
 }

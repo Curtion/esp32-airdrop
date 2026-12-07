@@ -5,9 +5,16 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"os"
+	"io"
 	"testing"
 )
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
 
 func TestArchiveLimitIncludesDecodedPaddingAndDVZipBlockHeaderOffset(t *testing.T) {
 	raw := append(regular("a", "ok"), trailer...)
@@ -17,20 +24,17 @@ func TestArchiveLimitIncludesDecodedPaddingAndDVZipBlockHeaderOffset(t *testing.
 	for range 1024 {
 		expanded.Write(pad)
 	}
-	n, err := Probe(context.Background(), wireFile(t, expanded.Bytes()))
+	n, err := validate(context.Background(), bytes.NewReader(expanded.Bytes()), true)
 	if !errors.Is(err, ErrInvalid) {
 		t.Fatalf("decoded 1GiB+ accepted, count=%d err=%v", n, err)
 	}
 	next := binary.BigEndian.AppendUint32(nil, uint32(1<<30-4))
-	_, err = Probe(context.Background(), wireFile(t, append(dv(raw, true), next...)))
+	_, err = validate(context.Background(), bytes.NewReader(append(dv(raw, true), next...)), true)
 	if !errors.Is(err, ErrInvalid) {
 		t.Fatalf("impossible next block classified %v", err)
 	}
-	wire := wireFile(t, nil)
-	if err := os.Truncate(wire, 1<<30+1); err != nil {
-		t.Fatal(err)
-	}
-	_, err = Probe(context.Background(), wire)
+	oversize := io.MultiReader(bytes.NewReader(dv(raw, true)), io.LimitReader(zeroReader{}, 1<<30))
+	_, err = validate(context.Background(), oversize, true)
 	if !errors.Is(err, ErrInvalid) {
 		t.Fatalf("oversize wire classified %v", err)
 	}

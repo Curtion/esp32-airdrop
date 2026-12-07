@@ -15,14 +15,14 @@ enum class Type : uint8_t {
     ready = 0x01, hello = 0x02, hello_ack = 0x03, goodbye = 0x04,
     ping = 0x05, pong = 0x06, cmd_ack = 0x07, set_log_level = 0x08,
     log = 0x09, get_stats = 0x0a, stats = 0x0b, refresh_peers = 0x10, peer_list = 0x11,
-    recv_begin = 0x20, recv_data = 0x21, recv_probe = 0x22, recv_end = 0x23, recv_ack = 0x24,
+    recv_begin = 0x20, recv_data = 0x21, recv_end = 0x23, recv_ack = 0x24,
     send_start = 0x30, send_state = 0x31, send_credit = 0x32, send_data = 0x33, send_end = 0x34,
     transfer_abort = 0x40,
 };
 
 enum class Status : uint8_t {
     ok = 0, unknown_type = 1, unsupported_version = 2, invalid_arg = 3, no_session = 4,
-    busy = 5, timeout = 6, crc_error = 7, incomplete = 8, storage_error = 9,
+    busy = 5, timeout = 6, crc_error = 7, storage_error = 9,
     peer_unreachable = 10, peer_rejected = 11, aborted = 12, internal = 13,
 };
 

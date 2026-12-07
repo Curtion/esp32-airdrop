@@ -227,7 +227,7 @@ python -m tools.check_receive_faults --port COM9 --mac curtion@10.10.10.147 --ho
 python -m tools.check_receive_faults --port COM9 --mac curtion@10.10.10.147 --host-key-alias 10.10.10.174 --case ack-deadline
 ```
 
-`probe-complete` 发送完整归档并省略 HTTP 结束块。`probe-resume` 先发送归档前缀，等上位机回报 `INCOMPLETE` 后再补全。两项都比对探测摘要、暂存文件和最终 HTTP 响应。桥接器只在完整非空数据块的结束 CRLF 之后探测，收到探测确认才发送 `RECV_END`。最终确认成功才返回 HTTP 200。以探测补齐的请求在响应后关闭 TLS 连接。
+`omit-end-complete` 发送完整 chunked 归档并省略 HTTP 结束块，上位机流式解码到 `TRAILER!!!` 后立即原子发布并主动回 `RECV_ACK(OK)`，桥接器随即返回 HTTP 200 并关闭 TLS 连接。`omit-end-resume` 先发送归档前缀、暂停片刻确认不会提前发布，再补全剩余归档与结束块并完成提交。
 
 `slow-ack` 在最终确认前停留超过 15 秒并核对独立心跳次数。`heartbeat-loss` 停发心跳，`ack-deadline` 保持心跳但持续扣留最终确认。`crc-reject`、`storage-reject`、`cancel` 和 `usb-crc` 分别检查归档摘要不符、输出目录不可用、主动取消与 USB 帧校验失败。每次失败后都检查输出目录、暂存文件和桥接器空闲状态，再发起一笔正常接收。可用 `--case` 指定要运行的用例。
 
@@ -266,7 +266,7 @@ python -m tools.check_wake --port COM9 --mac curtion@10.10.10.147 --host-key-ali
 ### 3.7 复用 Mac 侧工具的注意事项
 
 - Mac mini 上 `~/.local/share/esp32-awdl-native/` 中保留的 `native_airdrop_automation.py`、`native_airdrop_receiver.py`、`send_to_esp32.py` 原本配套旧仓库 `D:\Code\esp32-awdl` 的旧串口文本协议。
-- 在本仓库中，**桥接器**一侧始终由本仓库新编写的 Python v1 二进制协议脚手架驱动；Mac mini 一侧可直接调用其原生触发工具（`AWDLNativeTest.app` + `peekaboo`）、Finder 接受观察逻辑、独立 `awdl0` TLS 协议夹具（用于可控复现缺 HTTP chunked 结束块触发 `RECV_PROBE` 与无**会话** HTTP 503 校验）以及 `dns-sd -includeAWDL` 发现核查。
+- 在本仓库中，**桥接器**一侧始终由本仓库新编写的 Python v1 二进制协议脚手架驱动；Mac mini 一侧可直接调用其原生触发工具（`AWDLNativeTest.app` + `peekaboo`）、Finder 接受观察逻辑、独立 `awdl0` TLS 协议夹具（用于可控复现缺 HTTP chunked 结束块与无**会话** HTTP 503 校验）以及 `dns-sd -includeAWDL` 发现核查。
 - 验证**发送**落盘时必须使用唯一随机文件名，不得覆盖 Mac mini `~/Downloads` 中的已有文件；测试结束后停止自己启动的临时采集/监听进程并释放串口。
 
 ### 3.8 原生双向吞吐与 AES 构建对照

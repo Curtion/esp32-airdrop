@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -14,7 +15,7 @@ import (
 func TestFailedCommitCannotLeakFileToNonDeleteSharingReader(t *testing.T) {
 	dir := t.TempDir()
 	lostAck := errors.New("ACK disconnected")
-	_, err := Publish(context.Background(), wireFile(t, gz(append(regular("busy.txt", "data"), trailer...))), dir, func(paths []string, _ uint64) error {
+	_, err := Publish(context.Background(), bytes.NewReader(gz(append(regular("busy.txt", "data"), trailer...))), true, dir, func(paths []string, _ uint64) error {
 		locked, err := os.Open(paths[0]) // Such a handle would prevent rollback.
 		if err == nil {
 			locked.Close()

@@ -25,24 +25,17 @@ int main() {
     precomputed.append_precomputed(sizeof(part1), crc32(0, part1));
     precomputed.append_precomputed(sizeof(part2), crc32(0, part2));
     assert(precomputed.summary() == end);
-    std::array<uint8_t,8> ack{0,0,2,0,0x26,0x39,0xf4,0xcb};
-    assert(archive.ack_status(Type::recv_end, ack) == Status::ok);
-    ack[0] = 1;
-    assert(!archive.ack_status(Type::recv_end, ack)); // A probe ACK never commits the archive.
-    ack[0] = 0;
-    ack[4] = 0;
-    assert(archive.ack_status(Type::recv_end, ack) == Status::crc_error);
-    ack[1] = 9;
-    assert(archive.ack_status(Type::recv_end, ack) == Status::storage_error);
+    ArchiveDigest empty;
+    std::array<uint8_t,8> ack{0,0,1,0,0,0,0,0};
+    assert(empty.ack_status(ack) == Status::crc_error); // Never commit an empty archive.
 
-    // A probe acknowledges the current data prefix. A final ACK cannot answer it.
-    ack = {1,8,0,0,0x26,0x39,0xf4,0xcb};
-    assert(archive.ack_status(Type::recv_probe, ack) == Status::incomplete);
-    ack[4] = 0;
-    assert(archive.ack_status(Type::recv_probe, ack) == Status::crc_error);
-    ack = {1,0,2,0,0x26,0x39,0xf4,0xcb};
-    assert(archive.ack_status(Type::recv_probe, ack) == Status::ok);
-    assert(!archive.ack_status(Type::recv_end, ack));
+    ack = {0,0,2,0,0x26,0x39,0xf4,0xcb};
+    assert(archive.ack_status(ack) == Status::ok);
+    ack[0] = 1;
+    assert(!archive.ack_status(ack)); // Nonzero flags are invalid.
     ack[0] = 0;
-    assert(!archive.ack_status(Type::recv_probe, ack));
+    ack[4] = 0;
+    assert(archive.ack_status(ack) == Status::crc_error);
+    ack[1] = 9;
+    assert(archive.ack_status(ack) == Status::storage_error);
 }

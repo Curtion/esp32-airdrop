@@ -27,8 +27,7 @@ constexpr int64_t reservation_us = 30'000'000;
 constexpr int64_t ack_timeout_us = 120'000'000;
 constexpr int64_t tail_flush_us = 50'000;
 enum class Phase {
-    idle, ask, reserved, admitted, upload, draining_probe, waiting_probe, probe_verified,
-    draining_end, waiting_ack, committed
+    idle, ask, reserved, admitted, upload, draining_end, waiting_ack, committed
 };
 
 StaticSemaphore_t mutex_storage, space_storage, work_storage, result_storage;
@@ -40,13 +39,13 @@ struct Slot {
     Address peer{};
     bplist::AskMetadata metadata{};
     int64_t deadline{};
-    int64_t ack_budget{ack_timeout_us};
     int64_t last_append_us{};
     std::atomic_bool* cancelled{};
     size_t read{}, write{}, used{};
     std::array<uint8_t, 24> begin{};
     ArchiveDigest digest{};
-    bool began{}, incomplete{};
+    bool began{}, chunked{}, has_pending_ack{};
+    std::array<uint8_t, 8> pending_ack{};
 };
 Slot slot;
 uint32_t session_generation, next_generation, last_id = 0x80000000, pumping_id;
@@ -116,12 +115,38 @@ uint32_t claim(bool ask, const Address& peer, uint32_t& generation,
     return slot.id;
 }
 
-bool start_upload(uint32_t id, uint64_t length) {
+bool start_upload(uint32_t id, uint64_t length, bool chunked) {
     Guard guard;
     if (slot.id != id || slot.phase != Phase::admitted) return false;
     slot.phase = Phase::upload;
+    slot.chunked = chunked;
     slot.begin = receive_begin(slot.peer, slot.metadata.expected_files, length, slot.metadata.expected_size);
     xSemaphoreGive(work);
+    return true;
+}
+
+bool apply_ack_locked(std::span<const uint8_t> payload) {
+    if (slot.phase != Phase::upload && slot.phase != Phase::draining_end &&
+        slot.phase != Phase::waiting_ack) return false;
+    const auto status = slot.digest.ack_status(payload);
+    if (!status) return false;
+    if (slot.phase == Phase::waiting_ack && slot.deadline && esp_timer_get_time() >= slot.deadline) {
+        release(Status::timeout);
+        return true;
+    }
+    if (*status != Status::ok) {
+        release(*status);
+        return true;
+    }
+    if ((slot.phase == Phase::upload && !slot.chunked) || slot.used) {
+        release(Status::crc_error);
+        return true;
+    }
+    const bool early = slot.phase == Phase::upload;
+    slot.deadline = 0;
+    slot.phase = Phase::committed;
+    if (early && slot.cancelled) slot.cancelled->store(true);
+    xSemaphoreGive(result);
     return true;
 }
 
@@ -137,8 +162,7 @@ bool pump(bool& wait_flush) {
         // A stalled IN endpoint may free space long after cancellation. Publish
         // the old terminal frame before admitting any bytes from the next job.
         if (pending_abort.id && !send_abort(0)) return true;
-        if (slot.phase != Phase::upload && slot.phase != Phase::draining_probe &&
-            slot.phase != Phase::draining_end) return false;
+        if (slot.phase != Phase::upload && slot.phase != Phase::draining_end) return false;
         if (!slot.began) {
             if (!send(Type::recv_begin, slot.id, slot.begin, pdMS_TO_TICKS(10))) return true;
             slot.began = true;
@@ -150,12 +174,11 @@ bool pump(bool& wait_flush) {
             read_pos = slot.read;
             count = std::min({max_payload, slot.used, ring.size() - slot.read});
             pumping_id = id;
-        } else if (!slot.used && slot.phase != Phase::upload) {
-            const bool probe = slot.phase == Phase::draining_probe;
-            if (!send(probe ? Type::recv_probe : Type::recv_end, slot.id, slot.digest.summary(), pdMS_TO_TICKS(10)))
+        } else if (!slot.used && slot.phase == Phase::draining_end) {
+            if (!send(Type::recv_end, slot.id, slot.digest.summary(), pdMS_TO_TICKS(10)))
                 return true;
-            slot.phase = probe ? Phase::waiting_probe : Phase::waiting_ack;
-            slot.deadline = esp_timer_get_time() + slot.ack_budget;
+            slot.phase = Phase::waiting_ack;
+            slot.deadline = esp_timer_get_time() + ack_timeout_us;
             return false;
         } else {
             wait_flush = slot.used > 0 && slot.phase == Phase::upload;
@@ -172,16 +195,22 @@ bool pump(bool& wait_flush) {
     Guard guard;
     pumping_id = 0;
     if (!wrote) {
+        if (slot.id == id && slot.has_pending_ack && slot.pending_ack[1] != static_cast<uint8_t>(Status::ok)) {
+            slot.has_pending_ack = false;
+            apply_ack_locked(slot.pending_ack);
+        }
         xSemaphoreGive(space);
         return true;
     }
-    if (slot.id == id && (slot.phase == Phase::upload || slot.phase == Phase::draining_probe ||
-                          slot.phase == Phase::draining_end)) {
+    if (slot.id == id && (slot.phase == Phase::upload || slot.phase == Phase::draining_end)) {
         slot.digest.append_precomputed(count, chunk_crc);
         slot.read = (slot.read + count) % ring.size();
         slot.used -= count;
         xSemaphoreGive(space);
-        if (slot.used >= max_payload || slot.phase != Phase::upload) {
+        if (slot.has_pending_ack) {
+            slot.has_pending_ack = false;
+            apply_ack_locked(slot.pending_ack);
+        } else if (slot.used >= max_payload || slot.phase != Phase::upload) {
             xSemaphoreGive(work);
         } else if (slot.used > 0) {
             wait_flush = true;
@@ -214,7 +243,6 @@ bool append(void* context, std::span<const uint8_t> bytes) {
                     slot.write = (slot.write + count) % ring.size();
                     slot.used += count;
                     slot.last_append_us = esp_timer_get_time();
-                    slot.incomplete = false;
                     bytes = bytes.subspan(count);
                     if (was_empty || slot.used >= max_payload) xSemaphoreGive(work);
                     continue;
@@ -226,39 +254,22 @@ bool append(void* context, std::span<const uint8_t> bytes) {
     return true;
 }
 
-Status await_ack(uint32_t id, Type summary) {
-    const bool probe = summary == Type::recv_probe;
+Status await_ack(uint32_t id) {
     {
         Guard guard;
-        if (slot.id != id || (slot.phase != Phase::upload &&
-                              (probe || slot.phase != Phase::probe_verified))) return Status::aborted;
-        // INCOMPLETE gives the sender another normal read interval. A second
-        // timeout with no new bytes cannot produce a different archive.
-        if (probe && slot.incomplete) {
-            release(Status::timeout);
-            return Status::timeout;
-        }
-        slot.phase = probe ? Phase::draining_probe : Phase::draining_end;
+        if (slot.id != id) return Status::aborted;
+        if (slot.phase == Phase::committed) return Status::ok;
+        if (slot.phase != Phase::upload) return Status::aborted;
+        slot.phase = Phase::draining_end;
         xSemaphoreGive(work);
     }
     for (;;) {
         {
             Guard guard;
             if (slot.id != id) return Status::aborted;
-            if (slot.phase == Phase::probe_verified || slot.phase == Phase::committed) return Status::ok;
-            if (slot.phase == Phase::upload) return Status::incomplete;
+            if (slot.phase == Phase::committed) return Status::ok;
         }
         xSemaphoreTake(result, pdMS_TO_TICKS(100));
-    }
-}
-
-http::ChunkDecision probe_missing_chunk(void* context, int error) {
-    if (error != MBEDTLS_ERR_SSL_TIMEOUT) return http::ChunkDecision::abort;
-    const auto id = *static_cast<const uint32_t*>(context);
-    switch (await_ack(id, Type::recv_probe)) {
-    case Status::ok: return http::ChunkDecision::verified;
-    case Status::incomplete: return http::ChunkDecision::resume;
-    default: return http::ChunkDecision::abort;
     }
 }
 
@@ -337,21 +348,15 @@ bool dispatch(Frame frame) {
         release(Status::ok);  // The host already knows the terminal reason.
         return true;
     }
-    const bool probe = slot.phase == Phase::waiting_probe;
-    if (frame.type != Type::recv_ack || (!probe && slot.phase != Phase::waiting_ack)) return false;
-    const auto status = slot.digest.ack_status(probe ? Type::recv_probe : Type::recv_end, frame.payload);
-    if (!status) return false;
-    slot.ack_budget = slot.deadline - esp_timer_get_time();
-    slot.deadline = 0;
-    if (slot.ack_budget <= 0) release(Status::timeout);
-    else if (*status == Status::ok || *status == Status::incomplete) {
-        slot.incomplete = *status == Status::incomplete;
-        slot.phase = slot.incomplete ? Phase::upload : probe ? Phase::probe_verified : Phase::committed;
-        xSemaphoreGive(result);
-    } else {
-        release(*status);
+    if (frame.type != Type::recv_ack || frame.payload.size() != 8 || frame.payload[0] != 0) return false;
+    if (slot.phase != Phase::upload && slot.phase != Phase::draining_end &&
+        slot.phase != Phase::waiting_ack) return false;
+    if (pumping_id == slot.id) {
+        std::memcpy(slot.pending_ack.data(), frame.payload.data(), slot.pending_ack.size());
+        slot.has_pending_ack = true;
+        return true;
     }
-    return true;
+    return apply_ack_locked(frame.payload);
 }
 
 bool request(tls::Connection& connection, http::Reader& reader, const http::Request& request,
@@ -374,12 +379,16 @@ bool request(tls::Connection& connection, http::Reader& reader, const http::Requ
                (!request.expect_continue || connection.write("HTTP/1.1 100 Continue\r\n\r\n"))) {
         if (ask) {
             ok = read_ask(reader, request, id);
-        } else if (start_upload(id, request.length)) {
-            const auto body = reader.stream_upload(request, archive_limit, append, &id, probe_missing_chunk);
-            if (body != http::BodyResult::failed) {
-                ok = await_ack(id, Type::recv_end) == Status::ok;
-                keep_alive &= body == http::BodyResult::complete;
+        } else if (start_upload(id, request.length, request.chunked)) {
+            if (reader.stream_body(request, archive_limit, append, &id)) {
+                ok = await_ack(id) == Status::ok;
                 status = "500 Transfer Failed";
+            } else {
+                Guard guard;
+                if (slot.id == id && slot.phase == Phase::committed) {
+                    ok = true;
+                    keep_alive = false;
+                }
             }
         }
     }

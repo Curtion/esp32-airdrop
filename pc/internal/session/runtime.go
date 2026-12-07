@@ -429,7 +429,7 @@ func (r *runtime) receive(e wire.Event) {
 	switch f.Type {
 	case wire.RecvBegin:
 		r.beginReceive(f)
-	case wire.RecvData, wire.RecvEnd, wire.RecvProbe:
+	case wire.RecvData, wire.RecvEnd:
 		r.queueReceive(f)
 	case wire.SendState, wire.SendCredit:
 		r.sendFrame(f)

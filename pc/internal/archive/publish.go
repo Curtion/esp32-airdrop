@@ -38,19 +38,33 @@ func numbered(name string, number int) string {
 	return stem + suffix + ext
 }
 
-func Publish(ctx context.Context, wire, dir string, confirm func([]string, uint64) error) (_ []string, resultErr error) {
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	stage, err := os.MkdirTemp(dir, ".airdrop-")
+// Publish streams an AirDrop archive directly into a hidden staging directory
+// inside dir, validates every member and compression checksum, atomically
+// publishes all regular files, and rolls back if confirm fails.
+func Publish(ctx context.Context, src io.Reader, exact bool, dir string, confirm func([]string, uint64) error) (_ []string, resultErr error) {
+	stream, err := openStream(ctx, src)
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(stage)
+	var stage string
+	defer func() {
+		if stage != "" {
+			_ = os.RemoveAll(stage)
+		}
+	}()
 	var names []string
 	var totalSize uint64
 	var identities []os.FileInfo
-	_, err = walk(ctx, wire, func(name string, size int64, r io.Reader) error {
+	_, err = members(ctx, stream, exact, func(name string, size int64, r io.Reader) error {
+		if stage == "" {
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return err
+			}
+			stage, err = os.MkdirTemp(dir, ".airdrop-")
+			if err != nil {
+				return err
+			}
+		}
 		source := filepath.Join(stage, strconv.Itoa(len(names)+1))
 		f, err := os.OpenFile(source, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
@@ -88,13 +102,13 @@ func Publish(ctx context.Context, wire, dir string, confirm func([]string, uint6
 		}
 	}()
 	for i, name := range names {
-		src := filepath.Join(stage, strconv.Itoa(i+1))
+		srcPath := filepath.Join(stage, strconv.Itoa(i+1))
 		for number := numbers[name]; ; number++ {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			target := filepath.Join(dir, numbered(name, number))
-			finish, err := exclusive(src, target, identities[i])
+			finish, err := exclusive(srcPath, target, identities[i])
 			if errors.Is(err, os.ErrExist) {
 				continue
 			}
@@ -110,6 +124,7 @@ func Publish(ctx context.Context, wire, dir string, confirm func([]string, uint6
 	if err := os.RemoveAll(stage); err != nil {
 		return nil, err
 	}
+	stage = ""
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

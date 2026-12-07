@@ -195,60 +195,40 @@ bool Reader::read_body(const Entity& entity, std::span<uint8_t> out, size_t& siz
 }
 
 bool Reader::stream_body(const Entity& entity, uint64_t limit, Sink sink, void* context, RetryRead retry_read) {
-    return stream(entity, limit, {sink, context, retry_read}, nullptr) == BodyResult::complete;
-}
-
-BodyResult Reader::stream_upload(const Entity& entity, uint64_t limit, Sink sink, void* context,
-                                 MissingChunk missing_chunk) {
-    return stream(entity, limit, {sink, context, nullptr}, missing_chunk);
-}
-
-BodyResult Reader::stream(const Entity& entity, uint64_t limit, const Callbacks& callbacks,
-                         MissingChunk missing_chunk) {
+    const Callbacks callbacks{sink, context, retry_read};
     if (entity.close_delimited) {
         int end;
         while (refill(&callbacks, &end)) {
             const size_t count = pending_.size();
-            if (count > limit || !consume(count, callbacks)) return BodyResult::failed;
+            if (count > limit || !consume(count, callbacks)) return false;
             limit -= count;
         }
-        return end == 0 ? BodyResult::complete : BodyResult::failed;
+        return end == 0;
     }
     if (!entity.chunked) {
-        return entity.length <= limit && consume(entity.length, callbacks) ? BodyResult::complete : BodyResult::failed;
+        return entity.length <= limit && consume(entity.length, callbacks);
     }
     std::string_view s;
     while (line(s, &callbacks)) {
         uint64_t size;
-        if (!number(s.substr(0, s.find(';')), size, 16) || size > limit) return BodyResult::failed;
+        if (!number(s.substr(0, s.find(';')), size, 16) || size > limit) return false;
         if (!size) {
             // The last chunk is followed by zero or more trailer fields.
             size_t metadata = 0;
             while (line(s, &callbacks)) {
                 metadata += s.size() + 2;
-                if (metadata > max_header_bytes) return BodyResult::failed;
-                if (s.empty()) return BodyResult::complete;
+                if (metadata > max_header_bytes) return false;
+                if (s.empty()) return true;
                 std::string_view key;
                 if (!field_name(s, key) || equal_ci(key, "content-length") || equal_ci(key, "transfer-encoding"))
-                    return BodyResult::failed;
+                    return false;
             }
-            return BodyResult::failed;
+            return false;
         }
-        if (!consume(size, callbacks) || !line(s, &callbacks) || !s.empty()) return BodyResult::failed;
+        if (!consume(size, callbacks) || !line(s, &callbacks) || !s.empty()) return false;
         limit -= size;
-        if (missing_chunk) {
-            int error;
-            while (!refill(nullptr, &error)) {
-                if (error >= 0) return BodyResult::failed;
-                switch (missing_chunk(callbacks.context, error)) {
-                case ChunkDecision::verified: return BodyResult::verified;
-                case ChunkDecision::abort: return BodyResult::failed;
-                case ChunkDecision::resume: break;
-                }
-            }
-        }
     }
-    return BodyResult::failed;
+    return false;
 }
 
 }  // namespace bridge::http

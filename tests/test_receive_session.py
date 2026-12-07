@@ -156,26 +156,24 @@ class ReceiveTests(unittest.TestCase):
             with self.assertRaisesRegex(ConnectionError, "silent"):
                 bridge.next_event(timeout=.6)
 
-    def test_probe_distinguishes_incomplete_archives_from_irreparable_damage(self):
+    def test_streaming_decode_rejects_corrupt_archives_immediately(self):
         transfer = 0x80000003
         wire = sample_archive()
         bad_checksum = bytearray(wire)
         bad_checksum[-8] ^= 1
-        block = dvzip(member("hello.txt", b"bridge") + TRAILER)
-        for payload, status in ((wire[:1], 8), (block[:-1], 8), (bytes(bad_checksum), 7),
-                                (gzip.compress(b"X" * 76), 9)):
+        for payload, status in ((bytes(bad_checksum), Status.CRC_ERROR),
+                                (gzip.compress(b"X" * 76), Status.STORAGE_ERROR)):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
                 port = ReceivePort()
                 with BridgeConnection(port) as bridge, Receiver(bridge, tmp, report=lambda _: None) as receiver:
                     bridge.open_session(keepalive=False)
                     bridge.next_event()
                     crc = zlib.crc32(payload)
-                    for frame in (Frame(0x20, transfer, bytes(24)), Frame(0x21, transfer, payload),
-                                  Frame(0x22, transfer, struct.pack("<QI", len(payload), crc))):
+                    for frame in (Frame(0x20, transfer, bytes(24)), Frame(0x21, transfer, payload)):
                         port.responses.put(encode(frame))
                         receiver.handle(bridge.next_event())
-                    self.assertEqual(port.host_frames[-1], Frame(0x24, transfer, struct.pack("<BBHI", 1, status, 0, crc)))
-                    self.assertEqual(receiver.transfer_id, transfer if status == 8 else None)
+                    self.assertEqual(port.host_frames[-1], Frame(0x24, transfer, struct.pack("<BBHI", 0, status, 0, crc)))
+                    self.assertIsNone(receiver.transfer_id)
                     self.assertEqual(list(Path(tmp).iterdir()), [])
 
     def test_failed_final_ack_rolls_back_only_the_newly_published_file(self):
@@ -197,10 +195,9 @@ class ReceiveTests(unittest.TestCase):
             with BridgeConnection(port) as bridge, Receiver(bridge, output, report=lambda _: None) as receiver:
                 bridge.open_session(keepalive=False)
                 bridge.next_event()
-                for frame in (Frame(0x20, transfer, bytes(24)), Frame(0x21, transfer, archive)):
-                    port.responses.put(encode(frame))
-                    receiver.handle(bridge.next_event())
-                port.responses.put(encode(Frame(0x23, transfer, struct.pack("<QI", len(archive), zlib.crc32(archive)))))
+                port.responses.put(encode(Frame(0x20, transfer, bytes(24))))
+                receiver.handle(bridge.next_event())
+                port.responses.put(encode(Frame(0x21, transfer, archive)))
                 with self.assertRaisesRegex(OSError, "USB unplugged"):
                     receiver.handle(bridge.next_event())
                 self.assertEqual(port.published_at_ack, b"bridge")
@@ -233,23 +230,26 @@ class ReceiveTests(unittest.TestCase):
                     self.assertEqual(list(Path(tmp).iterdir()), [])
                     self.assertFalse(any(frame.type == 0x24 for frame in port.host_frames))
 
-    def test_lost_session_releases_staged_archive_while_cli_is_still_open(self):
+    def test_lost_session_releases_staged_files_while_cli_is_still_open(self):
         from tools.bridge_cli import display_events
         transfer = 0x80000003
         port = ReceivePort()
+        archive = dvzip(member("hello.txt", b"bridge") + TRAILER, stored=True)
         with tempfile.TemporaryDirectory() as tmp, BridgeConnection(port, heartbeat_interval=.05) as bridge:
             bridge.open_session()
             bridge.next_event()
-            with Receiver(bridge, Path(tmp) / "received", report=lambda _: None) as receiver:
-                port.responses.put(encode(Frame(0x20, transfer, bytes(24))))
-                with patch.object(tempfile, "tempdir", tmp):
-                    receiver.handle(bridge.next_event())
-                self.assertTrue(list(Path(tmp).iterdir()))
+            out = Path(tmp) / "received"
+            with Receiver(bridge, out, report=lambda _: None) as receiver:
+                port.responses.put(encode(Frame(0x20, transfer, bytes(24))) +
+                                   encode(Frame(0x21, transfer, archive[:-10])))
+                receiver.handle(bridge.next_event())
+                receiver.handle(bridge.next_event())
+                self.assertTrue(list(out.iterdir()))
                 port.active = False
                 display_events(bridge, threading.Event(), receiver)
-                self.assertEqual(list(Path(tmp).iterdir()), [])
+                self.assertEqual(list(out.iterdir()), [])
 
-    def test_serial_read_timeout_reports_link_loss_and_releases_the_staged_archive(self):
+    def test_serial_read_timeout_reports_link_loss_and_releases_the_staged_files(self):
         from tools.bridge_cli import display_events
 
         class TimedOutPort(ReceivePort):
@@ -260,13 +260,15 @@ class ReceiveTests(unittest.TestCase):
                 return data
 
         port = TimedOutPort()
+        archive = dvzip(member("hello.txt", b"bridge") + TRAILER, stored=True)
         with tempfile.TemporaryDirectory() as tmp, BridgeConnection(port) as bridge:
             bridge.open_session(keepalive=False)
             bridge.next_event()
             with Receiver(bridge, tmp, report=lambda _: None) as receiver:
-                port.responses.put(encode(Frame(0x20, 0x80000003, bytes(24))))
-                with patch.object(tempfile, "tempdir", tmp):
-                    receiver.handle(bridge.next_event())
+                port.responses.put(encode(Frame(0x20, 0x80000003, bytes(24))) +
+                                   encode(Frame(0x21, 0x80000003, archive[:-10])))
+                receiver.handle(bridge.next_event())
+                receiver.handle(bridge.next_event())
                 port.responses.put(None)
                 with self.assertRaises(ConnectionError):
                     bridge.next_event(timeout=.5)
@@ -297,70 +299,60 @@ class ReceiveTests(unittest.TestCase):
                     receiver.handle(bridge.next_event())
                     self.assertEqual(receiver.transfer_id, transfer + 1)
 
-    def test_unreadable_staged_archive_rejects_probe_with_storage_error(self):
+    def test_storage_failure_during_streaming_rejects_with_storage_error_and_keeps_session(self):
         transfer = 0x80000003
+        archive = sample_archive()
         port = ReceivePort()
         with tempfile.TemporaryDirectory() as tmp, BridgeConnection(port) as bridge:
             bridge.open_session(keepalive=False)
             bridge.next_event()
             with Receiver(bridge, Path(tmp), report=lambda _: None) as receiver:
-                port.responses.put(encode(Frame(0x20, transfer, bytes(24))))
+                port.responses.put(encode(Frame(0x20, transfer, bytes(24))) +
+                                   encode(Frame(0x21, transfer, archive)))
                 receiver.handle(bridge.next_event())
-                port.responses.put(encode(Frame(0x22, transfer, bytes(12))))
-                with patch("os.fstat", side_effect=OSError("disk is offline")):
+                with patch("os.fsync", side_effect=OSError("disk full")):
                     receiver.handle(bridge.next_event())
-                self.assertEqual(port.host_frames[-1], Frame(0x24, transfer, bytes.fromhex("0109000000000000")))
+                self.assertEqual(port.host_frames[-1],
+                                 Frame(0x24, transfer, struct.pack("<BBHI", 0, Status.STORAGE_ERROR, 0, zlib.crc32(archive))))
                 self.assertIsNone(receiver.transfer_id)
-                self.assertEqual(list(Path(tmp).iterdir()), [])
-
-    def test_full_spool_can_fail_both_flush_and_close_without_losing_the_session(self):
-        transfer = 0x80000003
-        port = ReceivePort()
-        with tempfile.TemporaryDirectory() as tmp, BridgeConnection(port) as bridge:
-            bridge.open_session(keepalive=False)
-            bridge.next_event()
-            with Receiver(bridge, tmp, report=lambda _: None) as receiver:
-                spool = tempfile.NamedTemporaryFile(dir=tmp, delete=False)
-                close_file = spool.close
-
-                def full_spool():
-                    close_file()
-                    raise OSError("disk full")
-
-                with patch("tempfile.NamedTemporaryFile", return_value=spool):
-                    port.responses.put(encode(Frame(0x20, transfer, bytes(24))))
-                    receiver.handle(bridge.next_event())
-                port.responses.put(encode(Frame(0x22, transfer, bytes(12))))
-                with (patch.object(spool, "flush", side_effect=OSError("disk full")),
-                      patch.object(spool, "close", side_effect=full_spool)):
-                    receiver.handle(bridge.next_event())
-                self.assertEqual(port.host_frames[-1], Frame(0x24, transfer, bytes.fromhex("0109000000000000")))
                 self.assertEqual(list(Path(tmp).iterdir()), [])
                 self.assertEqual(bridge.ping(42), 42)
 
-    def test_chunked_archive_survives_an_incomplete_probe_and_publishes_only_on_end(self):
+    def test_chunked_archive_publishes_proactively_on_final_data_while_fixed_waits_for_end(self):
         archive = sample_archive()
-        transfer = 0x80000003
-        port = ReceivePort()
-        with tempfile.TemporaryDirectory() as tmp, BridgeConnection(port) as bridge:
-            bridge.open_session(keepalive=False)
-            bridge.next_event()
-            with Receiver(bridge, Path(tmp), report=lambda _: None) as receiver:
-                prefix = archive[:-8]  # Everything except the gzip footer.
+        crc = zlib.crc32(archive)
+        # 1. Chunked (content_length == 0): publishes on final RECV_DATA without RECV_END.
+        with tempfile.TemporaryDirectory() as tmp:
+            port = ReceivePort()
+            with BridgeConnection(port) as bridge, Receiver(bridge, Path(tmp), report=lambda _: None) as receiver:
+                bridge.open_session(keepalive=False)
+                bridge.next_event()
+                transfer = 0x80000003
+                prefix = archive[:-8]
                 for frame in (Frame(0x20, transfer, struct.pack("<6sHQQ", bytes(6), 1, 0, 6)),
-                              Frame(0x21, transfer, prefix),
-                              Frame(0x22, transfer, struct.pack("<QI", len(prefix), zlib.crc32(prefix)))):
+                              Frame(0x21, transfer, prefix)):
                     port.responses.put(encode(frame))
                     receiver.handle(bridge.next_event())
-                self.assertEqual(port.host_frames[-1], Frame(0x24, transfer, struct.pack("<BBHI", 1, 8, 0, zlib.crc32(prefix))))
-                self.assertEqual(list(Path(tmp).iterdir()), [])
+                self.assertFalse(receiver.published)
+                self.assertFalse(any(frame.type == 0x24 for frame in port.host_frames))
                 port.responses.put(encode(Frame(0x21, transfer, archive[-8:])))
                 receiver.handle(bridge.next_event())
-                crc = zlib.crc32(archive)
-                port.responses.put(encode(Frame(0x22, transfer, struct.pack("<QI", len(archive), crc))))
-                receiver.handle(bridge.next_event())
-                self.assertEqual(port.host_frames[-1], Frame(0x24, transfer, struct.pack("<BBHI", 1, 0, 1, crc)))
-                self.assertEqual(list(Path(tmp).iterdir()), [])
+                self.assertEqual((Path(tmp) / "hello.txt").read_bytes(), b"bridge")
+                self.assertEqual(port.host_frames[-1], Frame(0x24, transfer, struct.pack("<BBHI", 0, 0, 1, crc)))
+
+        # 2. Fixed-length (content_length > 0): waits for RECV_END before publishing.
+        with tempfile.TemporaryDirectory() as tmp:
+            port = ReceivePort()
+            with BridgeConnection(port) as bridge, Receiver(bridge, Path(tmp), report=lambda _: None) as receiver:
+                bridge.open_session(keepalive=False)
+                bridge.next_event()
+                transfer = 0x80000004
+                for frame in (Frame(0x20, transfer, struct.pack("<6sHQQ", bytes(6), 1, len(archive), 6)),
+                              Frame(0x21, transfer, archive)):
+                    port.responses.put(encode(frame))
+                    receiver.handle(bridge.next_event())
+                self.assertFalse(receiver.published)
+                self.assertFalse(any(frame.type == 0x24 for frame in port.host_frames))
                 port.responses.put(encode(Frame(0x23, transfer, struct.pack("<QI", len(archive), crc))))
                 receiver.handle(bridge.next_event())
                 self.assertEqual((Path(tmp) / "hello.txt").read_bytes(), b"bridge")
@@ -374,9 +366,8 @@ class ReceiveTests(unittest.TestCase):
             bridge.open_session()
             bridge.next_event()
             with Receiver(bridge, tmp, report=lambda _: None) as receiver:
-                for frame in (Frame(0x20, transfer, bytes(24)), Frame(0x21, transfer, archive)):
-                    port.responses.put(encode(frame))
-                    receiver.handle(bridge.next_event())
+                port.responses.put(encode(Frame(0x20, transfer, bytes(24))))
+                receiver.handle(bridge.next_event())
 
                 def abort_during_file_sync(_fd):
                     port.ping_received.clear()
@@ -384,7 +375,7 @@ class ReceiveTests(unittest.TestCase):
                     port.responses.put(encode(Frame(0x40, transfer, bytes([12]))))
                     bridge.ping(42)  # PONG follows the abort on the wire.
 
-                port.responses.put(encode(Frame(0x23, transfer, struct.pack("<QI", len(archive), zlib.crc32(archive)))))
+                port.responses.put(encode(Frame(0x21, transfer, archive)))
                 with patch("os.fsync", side_effect=abort_during_file_sync):
                     receiver.handle(bridge.next_event())
                 self.assertIsNone(receiver.transfer_id)
@@ -393,17 +384,19 @@ class ReceiveTests(unittest.TestCase):
 
     def test_corrupt_archive_is_discarded_before_publication(self):
         transfer = 0x80000001
+        archive = sample_archive()
         port = ReceivePort()
         with tempfile.TemporaryDirectory() as tmp, BridgeConnection(port) as bridge:
             bridge.open_session(keepalive=False)
             bridge.next_event()
             with Receiver(bridge, Path(tmp), report=lambda _: None) as receiver:
-                for frame in (Frame(0x20, transfer, bytes(24)), Frame(0x21, transfer, b"abc"),
-                              Frame(0x23, transfer, struct.pack("<QI", 3, 0))):
+                for frame in (Frame(0x20, transfer, struct.pack("<6sHQQ", bytes(6), 1, len(archive), 6)),
+                              Frame(0x21, transfer, archive),
+                              Frame(0x23, transfer, struct.pack("<QI", len(archive), 0))):
                     port.responses.put(encode(frame))
                     receiver.handle(bridge.next_event())
             self.assertEqual(port.host_frames[-1],
-                             Frame(0x24, transfer, bytes.fromhex("00070000c2412435")))
+                             Frame(0x24, transfer, struct.pack("<BBHI", 0, Status.CRC_ERROR, 0, zlib.crc32(archive))))
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
     def test_commit_ack_uses_the_bridges_transfer_id(self):
@@ -414,10 +407,10 @@ class ReceiveTests(unittest.TestCase):
             transfer = 0x80001029
             port.responses.put(encode(Frame(0x20, transfer, bytes(24))))
             self.assertEqual(bridge.next_event().id, transfer)
-            bridge.ack_receive(transfer, probe=False, status=0, files=3, crc=0x12345678)
+            bridge.ack_receive(transfer, status=0, files=3, crc=0x12345678)
             self.assertEqual(port.host_frames[-1],
                              Frame(0x24, transfer, bytes.fromhex("0000030078563412")))
             with self.assertRaises(ConnectionAbortedError):
                 bridge.check_receive_active(transfer)
             with self.assertRaises(ConnectionAbortedError):
-                bridge.ack_receive(transfer, probe=False, status=0, files=3, crc=0x12345678)
+                bridge.ack_receive(transfer, status=0, files=3, crc=0x12345678)

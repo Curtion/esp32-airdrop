@@ -22,9 +22,6 @@ struct Response : Entity {
     unsigned status{};
 };
 
-enum class ChunkDecision { abort, resume, verified };
-enum class BodyResult { failed, complete, verified };
-
 // Retains bytes read past a CRLF or entity boundary across HTTP messages.
 class Reader {
 public:
@@ -46,16 +43,9 @@ public:
     // On a negative stream read, retry_read may request another read in place.
     bool stream_body(const Entity& entity, uint64_t limit, Sink sink, void* context,
                      RetryRead retry_read = nullptr);
-    using MissingChunk = ChunkDecision (*)(void*, int);
-    // Only at a complete nonempty chunk boundary can an upload finish without
-    // a zero chunk. A verified result requires closing the HTTP connection.
-    BodyResult stream_upload(const Entity& entity, uint64_t limit, Sink sink, void* context,
-                             MissingChunk missing_chunk);
 
 private:
     struct Callbacks { Sink sink; void* context; RetryRead retry; };
-    BodyResult stream(const Entity& entity, uint64_t limit, const Callbacks& callbacks,
-                      MissingChunk missing_chunk);
     bool refill(const Callbacks* callbacks, int* error = nullptr);
     bool line(std::string_view& out, const Callbacks* callbacks = nullptr);
     bool headers(Entity& out, size_t total);

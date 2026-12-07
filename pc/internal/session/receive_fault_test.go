@@ -14,14 +14,6 @@ import (
 	"github.com/Curtion/esp32-airdrop/pc/internal/wire"
 )
 
-func receiveTemp(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	for _, key := range []string{"TMP", "TMPDIR", "TEMP"} {
-		t.Setenv(key, dir)
-	}
-	return dir
-}
 func requireEmpty(t *testing.T, dir string) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -30,10 +22,10 @@ func requireEmpty(t *testing.T, dir string) {
 	}
 }
 
-func TestReceiveFailureRemovesSpoolAndEveryPartialMember(t *testing.T) {
+func TestReceiveFailureRemovesStagingAndEveryPartialMember(t *testing.T) {
 	for _, name := range []string{"invalid path", "reserved name", "wrong crc", "bad USB frame", "unplug", "cancel", "peer abort"} {
 		t.Run(name, func(t *testing.T) {
-			cfg, save, spool := t.TempDir(), t.TempDir(), receiveTemp(t)
+			cfg, save := t.TempDir(), t.TempDir()
 			data := dvzipMembers("可用.txt", "第二份")
 			switch name {
 			case "invalid path":
@@ -48,10 +40,16 @@ func TestReceiveFailureRemovesSpoolAndEveryPartialMember(t *testing.T) {
 				defer stop()
 				c.ChangeSaveDir(save)
 				synctest.Wait()
-				beginReceive(t, b, 2, 0, 0)
-				emitReceive(t, b, wire.RecvData, data)
-				if entries, err := os.ReadDir(spool); err != nil || len(entries) == 0 {
-					t.Fatalf("missing staged archive %v %v", entries, err)
+				var contentLen uint64
+				if name == "wrong crc" {
+					contentLen = uint64(len(data))
+				}
+				beginReceive(t, b, 2, contentLen, 0)
+				if name == "bad USB frame" || name == "unplug" || name == "cancel" || name == "peer abort" {
+					// Send enough bytes to stage the first file while keeping the archive open.
+					emitReceive(t, b, wire.RecvData, data[:len(data)-4])
+				} else {
+					emitReceive(t, b, wire.RecvData, data)
 				}
 				switch name {
 				case "bad USB frame":
@@ -69,19 +67,21 @@ func TestReceiveFailureRemovesSpoolAndEveryPartialMember(t *testing.T) {
 					c.CancelTransfer(c.Snapshot().Active)
 				case "peer abort":
 					emitReceive(t, b, wire.TransferAbort, []byte{wire.StatusAborted})
-				default:
+				case "wrong crc":
 					check := checksumRequest(data)
-					reason := byte(wire.StatusStorageError)
-					if name == "wrong crc" {
-						check[8] ^= 1
-						reason = wire.StatusCRCError
-					}
+					check[8] ^= 1
 					emitReceive(t, b, wire.RecvEnd, check)
-					wantAck(t, b, 0, reason, 0, data)
+					wantAck(t, b, wire.StatusCRCError, 0, data)
+				default:
+					// Streaming decode rejects unsafe/reserved paths immediately with STORAGE_ERROR.
+					frames := b.Received()
+					f := frames[len(frames)-1]
+					if f.Type != wire.RecvAck || f.ID != receiveID || len(f.Payload) != 8 || f.Payload[0] != 0 || f.Payload[1] != wire.StatusStorageError || f.Payload[2] != 0 || f.Payload[3] != 0 {
+						t.Fatalf("wrong storage error acknowledgment: %+v", f)
+					}
 				}
 				synctest.Wait()
 				requireEmpty(t, save)
-				requireEmpty(t, spool)
 				s := c.Snapshot()
 				if s.Active != nil || s.LastOutcome == nil || s.LastOutcome.Detail == "" || len(s.LastOutcome.Paths) != 0 {
 					t.Fatalf("outcome %+v", s)
@@ -139,7 +139,7 @@ func (h commitPort) Write(data []byte) (int, error) {
 }
 
 func TestFailedCommitWriteRollsBackAndLeavesReopenedSessionReady(t *testing.T) {
-	cfg, save, spool := t.TempDir(), t.TempDir(), receiveTemp(t)
+	cfg, save := t.TempDir(), t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
 		ports := simulator.New()
 		b := ports.Add(portA, "桥接器")
@@ -151,7 +151,6 @@ func TestFailedCommitWriteRollsBackAndLeavesReopenedSessionReady(t *testing.T) {
 		data := dvzipMembers("a", "b")
 		beginReceive(t, b, 2, 0, 0)
 		emitReceive(t, b, wire.RecvData, data)
-		emitReceive(t, b, wire.RecvEnd, checksumRequest(data))
 		select {
 		case ok := <-seen:
 			if !ok {
@@ -161,7 +160,6 @@ func TestFailedCommitWriteRollsBackAndLeavesReopenedSessionReady(t *testing.T) {
 			t.Fatal("no final acknowledgment attempt")
 		}
 		requireEmpty(t, save)
-		requireEmpty(t, spool)
 		s := c.Snapshot()
 		if s.Phase != session.Connected || s.Active != nil || s.LastOutcome == nil || s.LastOutcome.Status != "failed" {
 			t.Fatalf("after failed ACK %+v", s)

@@ -22,7 +22,7 @@ func TestPublishExclusivelyFlattensAndNumbersCollisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw := bytes.Join([][]byte{regular("./相册/照片.jpg", "one"), regular("other/照片.jpg", "two"), regular(".hidden", "three"), regular(strings.Repeat("字", 83)+".txt", "four"), trailer}, nil)
-	got, err := Publish(context.Background(), wireFile(t, dv(raw, false)), dir, func(paths []string, _ uint64) error {
+	got, err := Publish(context.Background(), bytes.NewReader(dv(raw, false)), true, dir, func(paths []string, _ uint64) error {
 		n := len(paths)
 		if n != 4 {
 			return errors.New("wrong file count")

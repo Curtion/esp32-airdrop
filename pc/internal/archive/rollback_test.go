@@ -30,7 +30,7 @@ func TestFailedConfirmationRemovesOnlyStillOwnedMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	lostAck := errors.New("failed to send final ACK")
-	_, err = Publish(context.Background(), wireFile(t, gz(raw)), dir, func(paths []string, _ uint64) error {
+	_, err = Publish(context.Background(), bytes.NewReader(gz(raw)), true, dir, func(paths []string, _ uint64) error {
 		n := len(paths)
 		entries, err := os.ReadDir(dir)
 		if err != nil || len(entries) != 3 || n != 2 {

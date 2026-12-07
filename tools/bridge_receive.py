@@ -1,13 +1,12 @@
-"""Receive a v1 archive into a temporary file until the bridge requests publication."""
+"""Stream-receive a v1 archive directly into staged files and commit on completion."""
 
 import struct
-import tempfile
 import time
 import zlib
 from pathlib import Path
 
 from .bridge_protocol import ARCHIVE_LIMIT, Status, Type
-from .receive_archive import ArchiveIntegrityError, IncompleteArchive, publish_archive, validate_archive
+from .receive_archive import ArchiveIntegrityError, ArchiveStream
 
 
 class Receiver:
@@ -16,7 +15,7 @@ class Receiver:
         self.output = Path(output)
         self.report = report
         self.transfer_id = None
-        self._file = None
+        self._stream = None
         self.published = ()
 
     def __enter__(self):
@@ -27,15 +26,11 @@ class Receiver:
 
     def close(self):
         self.transfer_id = None
-        if self._file is not None:
-            path = Path(self._file.name)
+        if self._stream is not None:
             try:
-                self._file.close()
-            except OSError as exc:
-                self.report(f"Discarding temporary archive after close failed: {exc}")
+                self._stream.close()
             finally:
-                self._file = None
-                path.unlink(missing_ok=True)
+                self._stream = None
 
     def _begin(self, frame):
         self.close()
@@ -53,11 +48,7 @@ class Receiver:
         if content_length > ARCHIVE_LIMIT:
             self._abort(Status.INVALID_ARG)
             return
-        try:
-            self._file = tempfile.NamedTemporaryFile(prefix="airdrop-recv-", buffering=65536, delete=False)
-        except OSError:
-            self._abort(Status.STORAGE_ERROR)
-            return
+        self._stream = ArchiveStream(self.output, exact=bool(content_length), check_active=self._check_active)
         self._last_time = time.monotonic()
         self._last_total = 0
         self.report(f"RECV_BEGIN {frame.id:#x}  peer={peer.hex(':')}  expected_files={files}  "
@@ -80,69 +71,74 @@ class Receiver:
         self.report(f"Receiving {self.total} bytes  {rate:.1f} KiB/s  {percent}")
         self._last_time, self._last_total = now, self.total
 
-    def _data(self, payload):
-        if not payload or self.total + len(payload) > (self.content_length or ARCHIVE_LIMIT):
-            self._abort(Status.INVALID_ARG)
-            return
-        try:
-            if self._file.write(payload) != len(payload):
-                raise OSError("short archive write")
-        except OSError:
-            self._abort(Status.STORAGE_ERROR)
-            return
-        self.total += len(payload)
-        self.crc = zlib.crc32(payload, self.crc)
-        self._progress()
-
     def _check_active(self):
         self.bridge.check_receive_active(self.transfer_id)
 
-    def _ack(self, probe, status, count=0):
-        self.bridge.ack_receive(self.transfer_id, probe=probe, status=status, files=count, crc=self.crc)
+    def _ack(self, status, count=0):
+        self.bridge.ack_receive(self.transfer_id, status=status, files=count, crc=self.crc)
 
-    def _verify(self, probe):
-        path = Path(self._file.name)
+    def _publish(self):
         try:
-            if probe:
-                self._file.flush()
-                count = validate_archive(path, check_active=self._check_active)
-                self._ack(True, Status.OK, count)
-                return True
-
-            self._file.close()
-            files = publish_archive(path, self.output, check_active=self._check_active,
-                                    confirm=lambda count: self._ack(False, Status.OK, count))
+            files = self._stream.publish(confirm=lambda count: self._ack(Status.OK, count))
+        except ConnectionAbortedError:
+            self.report("Receive cancelled during publication")
+            return
         except (ValueError, OSError) as exc:
-            # Link failures and cancellations invalidate the transfer before another ACK.
-            self._check_active()
-            if probe and isinstance(exc, IncompleteArchive):
-                self._ack(True, Status.INCOMPLETE)
-                return True
-            self.report(f"Receive failed: {exc}")
-            status = Status.CRC_ERROR if isinstance(exc, ArchiveIntegrityError) else Status.STORAGE_ERROR
-            self._ack(probe, status)
-            return False
-
+            self._fail(exc)
+            return
+        finally:
+            self.close()
         self.published = tuple(files)
         self.report(f"Received {self.total} archive bytes, CRC-32 {self.crc:08x}")
         for path in files:
             self.report(f"Saved {path}")
-        return False
 
-    def _finish(self, frame):
-        probe = frame.type == Type.RECV_PROBE
-        keep_receiving = False
+    def _fail(self, exc):
         try:
-            if (frame.payload != struct.pack("<QI", self.total, self.crc)
-                    or (not probe and self.content_length and self.total != self.content_length)):
-                self._ack(probe, Status.CRC_ERROR)
-                return
-            keep_receiving = self._verify(probe)
+            self._check_active()
+            self.report(f"Receive failed: {exc}")
+            status = Status.CRC_ERROR if isinstance(exc, ArchiveIntegrityError) else Status.STORAGE_ERROR
+            self._ack(status)
         except ConnectionAbortedError:
             self.report("Receive cancelled during validation")
         finally:
-            if not keep_receiving:
+            self.close()
+
+    def _data(self, payload):
+        if not payload or self.total + len(payload) > (self.content_length or ARCHIVE_LIMIT):
+            self._abort(Status.INVALID_ARG)
+            return
+        self.total += len(payload)
+        self.crc = zlib.crc32(payload, self.crc)
+        self._progress()
+        try:
+            self._stream.feed(payload)
+        except ConnectionAbortedError:
+            self.report("Receive cancelled during streaming decode")
+            self.close()
+            return
+        except (ValueError, OSError) as exc:
+            self._fail(exc)
+            return
+        if self._stream.complete:
+            self._publish()
+
+    def _end(self, frame):
+        try:
+            if (frame.payload != struct.pack("<QI", self.total, self.crc)
+                    or (self.content_length and self.total != self.content_length)):
+                self._ack(Status.CRC_ERROR)
                 self.close()
+                return
+            self._stream.finish_input()
+        except ConnectionAbortedError:
+            self.report("Receive cancelled during validation")
+            self.close()
+            return
+        except (ValueError, OSError) as exc:
+            self._fail(exc)
+            return
+        self._publish()
 
     def handle(self, frame):
         if frame.type == Type.READY:
@@ -152,8 +148,8 @@ class Receiver:
         elif frame.id == self.transfer_id:
             if frame.type == Type.RECV_DATA:
                 self._data(frame.payload)
-            elif frame.type in (Type.RECV_PROBE, Type.RECV_END):
-                self._finish(frame)
+            elif frame.type == Type.RECV_END:
+                self._end(frame)
             elif frame.type == Type.TRANSFER_ABORT:
                 self.close()
                 self.report(f"Receive aborted (reason {frame.payload.hex()})")

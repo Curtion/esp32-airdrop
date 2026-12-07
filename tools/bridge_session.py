@@ -126,8 +126,7 @@ class BridgeConnection:
                         elif frame.type == Type.TRANSFER_ABORT and frame.id == self._receive_id:
                             self._cancel_receive(frame)
                             continue
-                        elif (frame.type in (Type.RECV_PROBE, Type.RECV_END)
-                              and frame.id != self._receive_id):
+                        elif frame.type == Type.RECV_END and frame.id != self._receive_id:
                             continue
                         if (0 < frame.id < 0x80000000 and frame.type in
                                 (Type.SEND_STATE, Type.SEND_CREDIT, Type.TRANSFER_ABORT)):
@@ -497,11 +496,11 @@ class BridgeConnection:
                     self._discard_receive(transfer_id)
                     self._changed.notify_all()
 
-    def ack_receive(self, transfer_id, *, probe, status, files, crc):
+    def ack_receive(self, transfer_id, *, status, files, crc):
         if transfer_id < 0x80000001:
             raise ValueError("invalid receive transfer ID")
-        self._write_transfer(Type.RECV_ACK, transfer_id, struct.pack("<BBHI", probe, status, files, crc),
-                             complete_receive=not probe or status not in (Status.OK, Status.INCOMPLETE))
+        self._write_transfer(Type.RECV_ACK, transfer_id, struct.pack("<BBHI", 0, status, files, crc),
+                             complete_receive=True)
 
     @property
     def batches_send_data(self):

@@ -106,10 +106,20 @@ func TestTransferNumbersStayAlignedAtMinimumWidth(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	c.ChangeSaveDir(t.TempDir())
 	begin := binary.LittleEndian.AppendUint16([]byte{2, 3, 4, 5, 6, 7}, 1)
 	const total = (1 << 20) - 1
 	begin = binary.LittleEndian.AppendUint64(begin, total)
 	emit(wire.RecvBegin, binary.LittleEndian.AppendUint64(begin, total))
+
+	// Valid stored DVZip + CPIO prefix so streaming decode stays active while measuring alignment.
+	const fileName = "sample.bin"
+	cpioLen := total - 4
+	fileLen := cpioLen - (76 + len(fileName) + 1)
+	prefix := binary.BigEndian.AppendUint32(nil, 0x80000000|uint32(cpioLen))
+	prefix = append(prefix, fmt.Sprintf("07070700000100000110064400000000000000000100000000000000000%06o%011o%s\x00", len(fileName)+1, fileLen, fileName)...)
+	payload := make([]byte, total)
+	copy(payload, prefix)
 
 	// Use the ink at the right of each reading, not its layout box: a
 	// left-aligned string in a fixed-width box would otherwise pass.
@@ -137,7 +147,7 @@ func TestTransferNumbersStayAlignedAtMinimumWidth(t *testing.T) {
 	} {
 		for sent < sample.bytes {
 			n := min(wire.MaxPayload, sample.bytes-sent)
-			emit(wire.RecvData, make([]byte, n))
+			emit(wire.RecvData, payload[sent:sent+n])
 			sent += n
 		}
 		waitText(t, c, tt, sample.amount, sample.percent)

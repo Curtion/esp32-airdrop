@@ -7,7 +7,7 @@ import zlib
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.receive_archive import publish_archive, validate_archive
+from tools.receive_archive import ArchiveStream, publish_archive
 
 
 def member(name, data=b"", mode=0o100644, links=1):
@@ -35,19 +35,35 @@ class ReceiveArchiveTests(unittest.TestCase):
         self.wire = self.root / "received.archive"
         self.out = self.root / "output"
 
-    def test_probe_counts_gzip_regular_files_without_publishing(self):
+    def test_streaming_dvzip_and_gzip_commit_without_eof(self):
         raw = (member(".", mode=0o40755) + member("./旅行", mode=0o40755, links=2)
                + member("./旅行/照片.jpg", b"photo") + member("empty.txt") + TRAILER)
-        self.wire.write_bytes(gzip.compress(raw + b"\0" * (-len(raw) % 512)))
-        self.assertEqual(validate_archive(self.wire), 2)
-        self.assertEqual(list(self.root.iterdir()), [self.wire])
+        for label, wire in [
+            ("gzip", gzip.compress(raw + b"\0" * (-len(raw) % 512))),
+            ("dvzip", dvzip(raw[:50], stored=True) + dvzip(raw[50:])),
+        ]:
+            with self.subTest(label=label):
+                out = self.root / f"stream-{label}"
+                stream = ArchiveStream(out, exact=False)
+                try:
+                    for pos in range(0, len(wire), 13):
+                        self.assertFalse(stream.complete)
+                        stream.feed(wire[pos:pos + 13])
+                    self.assertTrue(stream.complete)
+                    paths = stream.publish()
+                    self.assertEqual([p.name for p in paths], ["照片.jpg", "empty.txt"])
+                    self.assertEqual([p.read_bytes() for p in paths], [b"photo", b""])
+                finally:
+                    stream.close()
 
     def test_mixed_dvzip_blocks_can_split_a_header_name_or_body(self):
         data = bytes(range(256)) * 1024
         raw = member("./目录/📷.bin", data) + TRAILER
         self.wire.write_bytes(dvzip(raw[:3], stored=True) + dvzip(raw[3:80])
                               + dvzip(raw[80:130000], stored=True) + dvzip(raw[130000:]))
-        self.assertEqual(validate_archive(self.wire), 1)
+        paths = publish_archive(self.wire, self.out)
+        self.assertEqual([p.name for p in paths], ["📷.bin"])
+        self.assertEqual(paths[0].read_bytes(), data)
 
     def test_publish_keeps_originals_and_numbers_duplicate_basenames(self):
         self.out.mkdir()
@@ -60,7 +76,7 @@ class ReceiveArchiveTests(unittest.TestCase):
         self.assertEqual(paths, [self.out / "照片 (2).jpg", self.out / "照片 (3).jpg"])
         self.assertEqual([p.read_bytes() for p in [first, *paths]], [b"original", b"one", b"two"])
 
-    def test_probe_and_commit_reject_unsafe_components_even_in_ignored_directories(self):
+    def test_publish_rejects_unsafe_components_even_in_ignored_directories(self):
         self.out.mkdir()
         for name, mode in [
             ("../note", 0o100644), ("/absolute", 0o100644), ("././note", 0o100644),
@@ -72,8 +88,6 @@ class ReceiveArchiveTests(unittest.TestCase):
             with self.subTest(name=name):
                 raw = member("first", b"keep staged") + member(name, mode=mode) + TRAILER
                 self.wire.write_bytes(gzip.compress(raw))
-                with self.assertRaises(ValueError):
-                    validate_archive(self.wire)
                 with self.assertRaises(ValueError):
                     publish_archive(self.wire, self.out)
                 self.assertEqual(list(self.out.iterdir()), [])
@@ -125,8 +139,6 @@ class ReceiveArchiveTests(unittest.TestCase):
     def assert_rejected(self, wire):
         self.out.mkdir(exist_ok=True)
         self.wire.write_bytes(wire)
-        with self.assertRaises(ValueError):
-            validate_archive(self.wire)
         with self.assertRaises(ValueError):
             publish_archive(self.wire, self.out)
         self.assertEqual(list(self.out.iterdir()), [])
