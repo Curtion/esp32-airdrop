@@ -1,4 +1,4 @@
-"""Health acceptance checks for the ESP32-C5 in docs/testing-env.md."""
+"""Health acceptance thresholds and idle-heap checks for the ESP32-C5 bridge."""
 
 import time
 from collections import deque
