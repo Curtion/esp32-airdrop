@@ -19,6 +19,7 @@ type ResidentShell interface {
 
 type TrayState struct {
 	Connection string
+	Connected  bool
 	Login      bool
 }
 
@@ -89,9 +90,9 @@ func (r *Resident) Sync() {
 			r.RequestQuit()
 		}
 	}
-	tray := TrayState{Connection: "连接桥接器", Login: r.login}
+	tray := TrayState{Connection: "连接会话", Login: r.login}
 	if state.Phase == session.Connected {
-		tray.Connection = "断开桥接器"
+		tray.Connection, tray.Connected = "断开会话", true
 	}
 	if r.tray != tray {
 		r.tray = tray
@@ -113,8 +114,8 @@ func (r *Resident) setLogin(value bool) {
 		r.screen.setNotice(r.loginError)
 		r.Show()
 	}
-	// A native checkbox changes before its callback, including when the
-	// registry write fails. Reapply the value read back from the system.
+	// Reapply the value read back from the system, including when the
+	// registry write fails.
 	r.tray = TrayState{}
 	r.Sync()
 }

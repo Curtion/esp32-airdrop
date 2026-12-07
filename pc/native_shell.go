@@ -122,14 +122,11 @@ func (u nativeReleaseUpdate) Install(ctx context.Context, progress func(download
 	return u.up.Install(ctx, progress)
 }
 func (s *nativeShell) SyncTray(state desktop.TrayState) {
-	item := func(label string, action func()) *mygo.MenuItem {
-		return &mygo.MenuItem{Label: label, Click: func(*mygo.MenuItem, *mygo.Window) { action() }}
-	}
-	login := item("开机自启动", s.resident.ToggleLogin)
-	login.Type, login.Checked = mygo.MenuItemCheckbox, state.Login
-	menu := mygo.NewMenu([]*mygo.MenuItem{
-		item("显示主窗口", s.resident.Show), item(state.Connection, s.resident.ToggleConnection), login,
-		item("打开保存目录", s.screen.OpenSaveDirectory), {Type: mygo.MenuItemSeparator}, item("退出", s.resident.RequestQuit),
-	})
-	s.tray.SetMenu(menu)
+	s.tray.SetMenu(buildTrayMenu(state, trayMenuActions{
+		show:             s.resident.Show,
+		toggleConnection: s.resident.ToggleConnection,
+		toggleLogin:      s.resident.ToggleLogin,
+		openSaveDir:      s.screen.OpenSaveDirectory,
+		quit:             s.resident.RequestQuit,
+	}))
 }

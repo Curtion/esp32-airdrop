@@ -70,7 +70,7 @@ func TestLoginLaunchKeepsSessionHiddenAndTrayQuitWaitsForConfirmedAbort(t *testi
 	tt := newWindowTester(screen, 460, 680)
 	waitText(t, c, tt, "已同步")
 	resident.Sync()
-	if shell.visible || shell.tray.Connection != "断开桥接器" {
+	if shell.visible || shell.tray.Connection != "断开会话" || !shell.tray.Connected {
 		t.Fatal("登录启动时应静默连接", shell)
 	}
 	resident.Show()
@@ -87,7 +87,7 @@ func TestLoginLaunchKeepsSessionHiddenAndTrayQuitWaitsForConfirmedAbort(t *testi
 	resident.ToggleConnection()
 	waitText(t, c, tt, "已断开")
 	resident.Sync()
-	if shell.tray.Connection != "连接桥接器" {
+	if shell.tray.Connection != "连接会话" || shell.tray.Connected {
 		t.Fatal(shell.tray)
 	}
 	resident.ToggleConnection()
