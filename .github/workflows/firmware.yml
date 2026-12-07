@@ -1,0 +1,63 @@
+name: Bridge firmware
+
+on:
+  push:
+    branches: [main]
+    paths: &firmware-paths
+      - 'main/**'
+      - 'CMakeLists.txt'
+      - 'partitions.csv'
+      - 'sdkconfig.defaults*'
+      - '.github/workflows/firmware.yml'
+  pull_request:
+    paths: *firmware-paths
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1.1
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Build ESP32-C5 firmware
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          source "$IDF_PATH/export.sh"
+          python -c 'import cryptography' || python -m pip install cryptography
+          defaults=sdkconfig.defaults
+          if [[ -n "$VERSION" ]]; then
+            printf 'CONFIG_BRIDGE_FIRMWARE_VERSION="%s"\n' "$VERSION" > "$RUNNER_TEMP/release.defaults"
+            defaults+=";$RUNNER_TEMP/release.defaults"
+          fi
+          idf.py -D IDF_TARGET=esp32c5 -D "SDKCONFIG=$RUNNER_TEMP/sdkconfig" -D "SDKCONFIG_DEFAULTS=$defaults" build
+          if [[ -n "$VERSION" ]]; then
+            python -c 'import json, os; assert json.load(open("build/config/sdkconfig.json"))["BRIDGE_FIRMWARE_VERSION"] == os.environ["VERSION"]'
+          fi
+      - name: Upload release build inputs
+        if: inputs.version != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: firmware-build
+          path: |
+            build/flasher_args.json
+            build/bootloader/bootloader.bin
+            build/partition_table/partition-table.bin
+            build/esp32-airdrop.bin
+          if-no-files-found: error
+          overwrite: true

@@ -1,0 +1,63 @@
+name: Windows host
+
+on:
+  push:
+    branches: [main]
+    paths: &host-paths
+      - 'pc/**'
+      - '.github/workflows/windows.yml'
+  pull_request:
+    paths: *host-paths
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: pc
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: pc/go.mod
+          cache-dependency-path: pc/go.sum
+      - name: Install the module's MyGo CLI
+        run: |
+          $mygoVersion = go list -m -f '{{.Version}}' github.com/egoist/mygo
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go install "github.com/egoist/mygo/cmd/mygo@$mygoVersion"
+      - run: go test ./...
+      - name: Build the portable Windows executable
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          $versionArgs = if ($env:VERSION) { '-version', $env:VERSION }
+          mygo build -platform windows/amd64 -skip-installer @versionArgs
+      - name: Name the release asset
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          Rename-Item -LiteralPath ../build/pc-host/windows-amd64/esp32-airdrop.exe -NewName "esp32-airdrop-windows-amd64-v$env:VERSION.exe"
+      - uses: actions/upload-artifact@v7
+        if: inputs.version != ''
+        with:
+          name: windows-host
+          path: build/pc-host/windows-amd64/esp32-airdrop-windows-amd64-v${{ inputs.version }}.exe
+          if-no-files-found: error
+          overwrite: true

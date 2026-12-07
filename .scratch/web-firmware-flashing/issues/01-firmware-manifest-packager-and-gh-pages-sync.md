@@ -4,10 +4,15 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] 固件清单打包脚本可读取符合 ESP-IDF 结构的 `flasher_args.json` 及三分区 `.bin`，产出满足规格契约的 `manifest.json`（含 `schemaVersion: 1`、`version`、`tag`、`chip: "esp32c5"`、`publishedAt`、`releaseUrl`、可选 `host`、`flashSettings` 及按偏移排序的 `parts` 数组），每个分区的 `size` 与 `sha256` 与真实文件内容逐字节一致
-- [ ] 打包脚本同时产出可直接同步至 `gh-pages/firmware/` 的扁平目录以及 `esp32-airdrop-firmware-<tag>.zip`（解压根目录包含 `manifest.json` 与三份分分区 `.bin`），且两者均不包含任何 `merged.bin` 合并单文件；当输入缺少 `flasher_args.json` 或任一分区二进制文件时明确报错退出
-- [ ] `gh-pages` 双目录同步脚本在远端 `gh-pages` 分支尚不存在时能从空树初始化，支持“更新网页根目录（保留 `firmware/`）”与“更新 `firmware/`（保留根目录其他文件）”两种模式，且输出树根目录包含 `.nojekyll`
-- [ ] 在真实临时工作仓与真实本地 `git` 裸远端仓上依次执行“首次仅部署 `/` → 仅更新 `firmware/` → 再次更新 `/`”，端到端断言双方目录内容完整保留、旧侧被替换的过期文件已清理且远端 `gh-pages` 始终维持单一提交（提交数恒为 `1`）
-- [ ] 版本判定逻辑通过自动化测试：标准语义化正式 Tag（如 `v0.2.0`）去前缀得到 `0.2.0` 并允许同步 `gh-pages/firmware/`；带预发布后缀的 Tag（如 `v0.2.0-rc.1`、`v0.2.0-beta.2`）准确识别为预发布并判定跳过 `gh-pages/firmware/` 更新
+- [x] 固件清单打包脚本可读取符合 ESP-IDF 结构的 `flasher_args.json` 及三分区 `.bin`，产出满足规格契约的 `manifest.json`（含 `schemaVersion: 1`、`version`、`tag`、`chip: "esp32c5"`、`publishedAt`、`releaseUrl`、可选 `host`、`flashSettings` 及按偏移排序的 `parts` 数组），每个分区的 `size` 与 `sha256` 与真实文件内容逐字节一致
+- [x] 打包脚本同时产出可直接同步至 `gh-pages/firmware/` 的扁平目录以及 `esp32-airdrop-firmware-<tag>.zip`（解压根目录包含 `manifest.json` 与三份分分区 `.bin`），且两者均不包含任何 `merged.bin` 合并单文件；当输入缺少 `flasher_args.json` 或任一分区二进制文件时明确报错退出
+- [x] `gh-pages` 双目录同步脚本在远端 `gh-pages` 分支尚不存在时能从空树初始化，支持“更新网页根目录（保留 `firmware/`）”与“更新 `firmware/`（保留根目录其他文件）”两种模式，且输出树根目录包含 `.nojekyll`
+- [x] 在真实临时工作仓与真实本地 `git` 裸远端仓上依次执行“首次仅部署 `/` → 仅更新 `firmware/` → 再次更新 `/`”，端到端断言双方目录内容完整保留、旧侧被替换的过期文件已清理且远端 `gh-pages` 始终维持单一提交（提交数恒为 `1`）
+- [x] 版本判定逻辑通过自动化测试：标准语义化正式 Tag（如 `v0.2.0`）去前缀得到 `0.2.0` 并允许同步 `gh-pages/firmware/`；带预发布后缀的 Tag（如 `v0.2.0-rc.1`、`v0.2.0-beta.2`）准确识别为预发布并判定跳过 `gh-pages/firmware/` 更新
+## Comments
+
+- 2026-12-07，提交 569965c。在 ESP-IDF Python 环境运行 `python -m unittest discover -s tests`，75 项全部通过。新增脚本测试使用临时目录和 Git 裸远端，覆盖正式与预发布 Tag、上位机附件元数据、缺失或错误构建输入、部署失败回滚，以及四次交替部署后两侧文件内容和单提交历史。
+- 使用本机已有的 ESP32-C5 构建产物生成 ZIP，逐字节比对源文件、扁平目录与 ZIP 内容。bootloader、分区表及应用大小分别为 23072、3072、1350800 字节，对应偏移为 `0x2000`、`0x8000`、`0x10000`。
+- 复核时在真实 Git 裸仓先部署 `v1.10.0`，再完成 `v1.9.10`、`v2.0.0-rc.1` 和 `v2.0.0+ci.7` 的同步请求。三个请求都保留了原提交和分区内容，重试 `v1.10.0` 能正常发布。

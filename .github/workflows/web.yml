@@ -1,0 +1,87 @@
+name: Flashing website
+
+on:
+  push:
+    branches: [main]
+    paths: &web-paths
+      - 'web/**'
+      - 'tools/package_firmware.py'
+      - 'tools/sync_pages.py'
+      - 'tools/release_tag.py'
+      - 'tests/test_package_firmware.py'
+      - 'tests/test_sync_pages.py'
+      - '.github/workflows/web.yml'
+  pull_request:
+    paths: *web-paths
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Publish the verified site from main
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test firmware packaging and Pages synchronization
+        run: python -m unittest tests.test_package_firmware tests.test_sync_pages
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: web/package.json
+      - run: pnpm install --frozen-lockfile
+        working-directory: web
+      - run: pnpm typecheck
+        working-directory: web
+      - run: pnpm test
+        working-directory: web
+      - run: pnpm build
+        working-directory: web
+      - uses: actions/upload-artifact@v7
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.deploy)
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          overwrite: true
+
+  deploy:
+    needs: check
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+    concurrency:
+      group: gh-pages-deploy
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
+      - name: Publish the current website and request a Pages build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags --depth=1 origin refs/heads/main
+          if [[ "$(git rev-parse HEAD:web)" != "$(git rev-parse FETCH_HEAD:web)" ]]; then
+            echo 'A newer website revision is on main. Skipping this deployment.'
+            exit 0
+          fi
+          python tools/sync_pages.py web web/dist
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds" || {
+            echo '::error::Check Settings → Pages → Deploy from a branch → gh-pages / (root), then retry the deployment.'
+            exit 1
+          }

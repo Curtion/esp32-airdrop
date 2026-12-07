@@ -1,6 +1,6 @@
 # ESP32-C5 AirDrop 网页刷机工具与自动化发布流水线规格
 
-Status: ready-for-agent
+Status: resolved
 
 ## Problem Statement
 
@@ -152,3 +152,9 @@ Status: ready-for-agent
 - **单一真源与架构记录**：后续工单拆分与实现须严格遵守 [GLOSSARY.md](../../GLOSSARY.md)、[ADR-0001](../../docs/adr/0001-stateless-usb-binary-bridge.md)、[ADR-0006](../../docs/adr/0006-mygo-native-ui-desktop-host.md)、[ADR-0007](../../docs/adr/0007-shared-airdrop-tls-cert-and-no-cert-verify.md) 与 [ADR-0008](../../docs/adr/0008-gh-pages-same-origin-firmware-hosting.md)。
 - **仓库一次性配置提醒**：首个工作流将静态站点推送至 `gh-pages` 分支后，需在 GitHub 仓库的 `Settings → Pages` 将部署来源设为 `Deploy from a branch`，分支选择 `gh-pages`、目录选择 `/ (root)`。
 - **本机实机刷写安全铁律与硬件注意项**：遵循 [docs/testing-env.md](../../docs/testing-env.md)，本机验收只允许选中 `VID=303A, PID=1001` 的目标**桥接器**端口，严禁探测或刷写无关串口（如 `COM3`）；实机验收时需重点核验 ESP32-C5 原生 USB Serial/JTAG 在 `esptool-js >= 0.7` 下的进入下载模式、波特率握手及刷后硬复位重枚举行为。
+
+## Comments
+
+2026-12-07，工单 01–05 已在 `codex/web-firmware-flashing` 完成。真实 Edge 和 ESP32-C5 验证了保留 NVS 升级、全片擦除、上位机占用后重试，以及首次打开网页后断网拖入 ZIP。验收后整片 16 MiB 回读与刷前备份逐字节一致。[实机验收记录](issues/05-dual-theme-visual-audit-and-esp32c5-hardware-e2e.md)
+
+集成分支通过 77 项 Python 测试、34 项 Vitest、网页类型检查及生产构建，Windows 上位机通过 Go 全量测试和便携版构建。GitHub 托管 Runner 和公开 Pages 地址留待首次推送验证。[发布流水线验收记录](issues/04-github-actions-ci-web-deploy-and-unified-release.md)
