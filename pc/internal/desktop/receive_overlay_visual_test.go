@@ -98,7 +98,7 @@ func captureReceiveOverlay(t *testing.T, state, theme string) {
 	}
 	want := color.RGBA{255, 255, 255, 255}
 	if theme == "dark" {
-		want = color.RGBA{0x1c, 0x1f, 0x22, 255}
+		want = color.RGBA{0x26, 0x2c, 0x34, 255}
 	}
 	for _, img := range []*image.RGBA{w.panel.Image(), bitmap} {
 		// The unoccupied middle of the left margin is a surface sample.

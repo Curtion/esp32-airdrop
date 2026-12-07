@@ -36,10 +36,9 @@ func (s *nativeShell) ShowReceiveOverlay(panel *desktop.ReceiveOverlay) {
 		w := mygo.NewWindow(mygo.WindowOptions{
 			Title: "接收浮窗", Width: desktop.ReceiveOverlayWidth, Height: desktop.ReceiveOverlayHeight,
 			Hidden: true, Panel: true, Frameless: true, AlwaysOnTop: true, SkipTaskbar: true,
-			// A frameless, fixed-size panel without a shadow owns its bottom
-			// pixels on Windows, so the system border cannot cover the rail.
-			DisableFocus: true, DisableResize: true, DisableShadow: true,
-			Content: ui.View(panel.View),
+			CornerRadius: 8, DisableFocus: true, DisableResize: true,
+			BackgroundColor: "light-dark(#ffffff, #262c34)",
+			Content:         ui.View(panel.View),
 		})
 		s.overlay = w
 		w.OnClose(func(e *mygo.CloseEvent) {

@@ -384,13 +384,17 @@ func TestReceiveOverlayFailureAndCancel(t *testing.T) {
 			w.panel.MoveTo(ui.Point{X: -1, Y: -1})
 			w.panel.Advance(4 * time.Second)
 			running := w.panel.Image()
-			y := running.Bounds().Max.Y - 2
+			bar, ok := w.panel.AccessByRole(ui.RoleProgress, "剩余时间")
+			if !ok || bar.Bounds.W <= 0 || bar.Bounds.H <= 0 {
+				t.Fatalf("未找到倒计时细轨 %+v", bar)
+			}
+			x, y := int(bar.Bounds.X)+4, int(bar.Bounds.Y+bar.Bounds.H/2)
 			if err := w.panel.Hover("关闭"); err != nil {
 				t.Fatal(err)
 			}
 			w.panel.Advance(12 * time.Second)
 			w.requirePanel(true, "已暂停")
-			if running.RGBAAt(10, y) == w.panel.Image().RGBAAt(10, y) {
+			if running.RGBAAt(x, y) == w.panel.Image().RGBAAt(x, y) {
 				t.Fatal("悬停时倒计时底轨的填充未变淡")
 			}
 			w.panel.MoveTo(ui.Point{X: -1, Y: -1})

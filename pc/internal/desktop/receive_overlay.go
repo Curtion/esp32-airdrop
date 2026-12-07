@@ -9,7 +9,7 @@ import (
 
 const (
 	ReceiveOverlayWidth  = 332
-	ReceiveOverlayHeight = 134
+	ReceiveOverlayHeight = 96
 )
 
 type overlayStage uint8
