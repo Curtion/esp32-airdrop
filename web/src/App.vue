@@ -130,7 +130,7 @@ onMounted(load)
       <p class="instructions">用 USB 数据线连接桥接器。请先退出或断开托盘中的上位机，释放串口。</p>
       <label class="erase-row flex items-start gap-3">
         <input v-model="eraseAll" type="checkbox" :disabled="busy" aria-describedby="erase-help">
-        <span><strong>刷写前擦除全部 Flash</strong><span id="erase-help" class="caption block">{{ localMode && local && !local.manifest ? '单 BIN 将覆盖指定偏移所在的扇区。' : '默认保留 NVS 分区中缓存的苹果设备名称。' }}勾选后会清空全部片上数据。</span></span>
+        <span><strong>擦除 Flash</strong><span id="erase-help" class="caption block">{{ localMode && local && !local.manifest ? '单 BIN 将覆盖指定偏移所在的扇区。' : '默认保留 NVS 分区中缓存的苹果设备名称。' }}勾选后会清空全部片上数据。</span></span>
       </label>
       <button class="flash" :disabled="!supported || !prepare || busy" @click="start">
         <Usb :size="19" aria-hidden="true" />{{ busy ? '刷写进行中' : '连接桥接器并刷写固件' }}
