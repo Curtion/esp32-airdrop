@@ -1,0 +1,2643 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>隔空投送上位机 · 接收浮窗与设置原型（PROTOTYPE）</title>
+<style>
+  /*
+   * THROWAWAY UI PROTOTYPE — NOT PRODUCTION CODE
+   * Question: Three structurally different UI variants of the bottom-right 接收浮窗
+   * (plus updated 6-item 设置弹窗 and 主窗口 pending-authorization bar), switchable via ?variant=A|B|C,
+   * evaluated inside a realistic Windows 11 desktop context alongside the real 上位机 main window.
+   * Palette tokens match pc/internal/desktop/theme.go ("Porcelain & Mineral Teal").
+   */
+
+  :root {
+    --bg: #F4F5F6;
+    --surface: #FFFFFF;
+    --surface-alt: #E9ECEF;
+    --border: #E1E5E9;
+    --border-strong: #CDD4DC;
+    --text: #171C21;
+    --text-muted: #646F7B;
+    --accent: #0F766E;
+    --accent-hover: #0D645D;
+    --accent-pressed: #0A524C;
+    --accent-soft: #E6F4F2;
+    --accent-border: #78ACA8;
+    --accent-text: #FFFFFF;
+    --success: #15803D;
+    --success-soft: #E8F3EC;
+    --warning: #B45309;
+    --warning-soft: #F9EFE4;
+    --danger: #BE2626;
+    --danger-soft: #F9EBEB;
+    --hover: #F3F4F5;
+    --pressed: #E8EAEC;
+
+    --desktop-a: #DCE4EC;
+    --desktop-b: #C8D6E3;
+    --desktop-c: #E7EEF3;
+    --taskbar-bg: rgba(243, 245, 248, 0.88);
+    --taskbar-border: rgba(23, 28, 33, 0.1);
+    --win-shadow: 0 14px 36px rgba(15, 23, 32, 0.16), 0 2px 8px rgba(15, 23, 32, 0.08);
+    --overlay-shadow: 0 10px 28px rgba(15, 23, 32, 0.18), 0 1px 4px rgba(15, 23, 32, 0.1);
+    --font-ui: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+    --font-mono: "Consolas", "Cascadia Mono", ui-monospace, monospace;
+  }
+
+  [data-theme="dark"] {
+    --bg: #141618;
+    --surface: #1C1F22;
+    --surface-alt: #25292E;
+    --border: #2B3036;
+    --border-strong: #373D45;
+    --text: #EEF2F4;
+    --text-muted: #8B95A0;
+    --accent: #38BDB2;
+    --accent-hover: #47CAC0;
+    --accent-pressed: #2EA89E;
+    --accent-soft: #1F3535;
+    --accent-border: #327B77;
+    --accent-text: #0C1716;
+    --success: #34D399;
+    --success-soft: #1F3631;
+    --warning: #FBBF24;
+    --warning-soft: #352F1E;
+    --danger: #F87171;
+    --danger-soft: #38272A;
+    --hover: #272B2F;
+    --pressed: #31363B;
+
+    --desktop-a: #0E141B;
+    --desktop-b: #16222E;
+    --desktop-c: #101A22;
+    --taskbar-bg: rgba(24, 28, 33, 0.9);
+    --taskbar-border: rgba(255, 255, 255, 0.09);
+    --win-shadow: 0 18px 44px rgba(0, 0, 0, 0.52), 0 2px 10px rgba(0, 0, 0, 0.32);
+    --overlay-shadow: 0 12px 32px rgba(0, 0, 0, 0.55), 0 1px 4px rgba(0, 0, 0, 0.35);
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    height: 100%;
+    overflow: hidden;
+    font-family: var(--font-ui);
+    font-size: 13px;
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  button {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: none;
+    cursor: pointer;
+  }
+
+  button:focus-visible, input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ==================== SIMULATED WINDOWS 11 DESKTOP ==================== */
+  .desktop {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    background:
+      radial-gradient(ellipse 900px 620px at 18% 22%, var(--desktop-c), transparent 70%),
+      radial-gradient(ellipse 840px 580px at 84% 72%, var(--desktop-b), transparent 68%),
+      linear-gradient(155deg, var(--desktop-a) 0%, var(--desktop-b) 100%);
+    transition: background 0.25s ease;
+  }
+
+  /* Subtle background document cue to evaluate floating overlay occlusion */
+  .desktop-grid-hint {
+    position: absolute;
+    inset: 28px 28px 68px 28px;
+    pointer-events: none;
+    border: 1px dashed rgba(120, 140, 160, 0.14);
+    border-radius: 10px;
+  }
+
+  /* ==================== PROTOTYPE CONTROL CONSOLE (NON-PROD) ==================== */
+  .proto-console {
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    width: 392px;
+    max-width: calc(100vw - 32px);
+    background: rgba(20, 23, 27, 0.92);
+    color: #ECF0F3;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 10px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    backdrop-filter: blur(10px);
+    z-index: 40;
+    font-size: 12px;
+  }
+
+  .proto-console-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  }
+
+  .proto-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+    font-size: 12px;
+    color: #5EEAD4;
+  }
+
+  .proto-badge::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #38BDB2;
+  }
+
+  .proto-console-body {
+    padding: 10px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .proto-section-label {
+    font-size: 11px;
+    color: #9AA5B1;
+    margin-bottom: 4px;
+  }
+
+  .proto-btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .proto-btn {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 5px;
+    font-size: 11.5px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #EDF2F5;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    transition: background 0.12s, border-color 0.12s;
+  }
+
+  .proto-btn:hover {
+    background: rgba(255, 255, 255, 0.15);
+  }
+
+  .proto-btn.primary {
+    background: #0F766E;
+    border-color: #16948A;
+    color: #FFFFFF;
+  }
+
+  .proto-btn.primary:hover {
+    background: #12877E;
+  }
+
+  .proto-btn.active {
+    background: rgba(56, 189, 178, 0.22);
+    border-color: #38BDB2;
+    color: #7EF0E6;
+  }
+
+  .proto-btn.danger-outline {
+    border-color: rgba(248, 113, 113, 0.4);
+    color: #FCA5A5;
+  }
+
+  .proto-btn.danger-outline:hover {
+    background: rgba(248, 113, 113, 0.14);
+  }
+
+  .proto-state-box {
+    background: rgba(0, 0, 0, 0.3);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 6px;
+    padding: 7px 9px;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 3px 10px;
+    font-size: 11px;
+    line-height: 1.45;
+  }
+
+  .proto-state-box dt {
+    color: #8E99A5;
+  }
+
+  .proto-state-box dd {
+    color: #E6EDF2;
+    font-weight: 500;
+  }
+
+  .proto-collapse-btn {
+    font-size: 11px;
+    color: #9AA5B1;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+
+  .proto-collapse-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: #FFFFFF;
+  }
+
+  .proto-console.collapsed .proto-console-body {
+    display: none;
+  }
+
+  /* ==================== MAIN HOST WINDOW (460x640) ==================== */
+  .main-window {
+    position: fixed;
+    left: 28px;
+    top: 20px;
+    width: 448px;
+    height: min(640px, calc(100vh - 88px));
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    box-shadow: var(--win-shadow);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    z-index: 10;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+
+  .main-window.hidden-tray {
+    opacity: 0;
+    transform: translateY(14px) scale(0.98);
+    pointer-events: none;
+  }
+
+  /* Native Windows Titlebar */
+  .win-titlebar {
+    height: 30px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    padding: 0 4px 0 12px;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .win-titlebar-title {
+    font-size: 12px;
+    color: var(--text);
+    flex: 1;
+  }
+
+  .win-caption-btns {
+    display: flex;
+    height: 100%;
+  }
+
+  .win-caption-btn {
+    width: 38px;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+
+  .win-caption-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .win-caption-btn.close:hover {
+    background: #C42B1C;
+    color: #FFFFFF;
+  }
+
+  /* Hardware Header Strip */
+  .hw-header {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 8px 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .led-badge {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    background: var(--surface-alt);
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .led-halo {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .led-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+
+  .led-ready .led-halo { background: color-mix(in srgb, var(--success) 26%, transparent); }
+  .led-ready .led-dot { background: var(--success); }
+  .led-busy .led-halo { background: color-mix(in srgb, var(--warning) 28%, transparent); }
+  .led-busy .led-dot { background: var(--warning); }
+  .led-accent .led-halo { background: color-mix(in srgb, var(--accent) 26%, transparent); }
+  .led-accent .led-dot { background: var(--accent); }
+  .led-danger .led-halo { background: color-mix(in srgb, var(--danger) 26%, transparent); }
+  .led-danger .led-dot { background: var(--danger); }
+
+  .hw-meta {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .hw-name {
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .hw-sub {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 1px;
+  }
+
+  .vsep {
+    width: 1px;
+    height: 9px;
+    background: var(--border-strong);
+  }
+
+  .icon-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 5px;
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .icon-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .icon-btn.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .btn-compact {
+    height: 24px;
+    padding: 0 10px;
+    border-radius: 5px;
+    font-size: 11.5px;
+    font-weight: 500;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-alt);
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+  }
+
+  .btn-compact:hover { background: var(--hover); }
+
+  .btn-compact.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+
+  .btn-compact.primary:hover {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+  }
+
+  .btn-compact.danger {
+    background: var(--surface);
+    border-color: var(--border-strong);
+    color: var(--text-muted);
+  }
+
+  .btn-compact.danger:hover {
+    border-color: var(--danger);
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  .btn-ghost {
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 4px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .btn-ghost:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  /* Main window active transfer / pending ask bar */
+  .main-transfer-bar {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 8px 12px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .main-transfer-bar.hidden {
+    display: none;
+  }
+
+  .main-transfer-bar.ask-mode {
+    background: color-mix(in srgb, var(--warning-soft) 55%, var(--surface));
+  }
+
+  .mtb-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .mtb-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .main-transfer-bar.ask-mode .mtb-title {
+    color: var(--warning);
+  }
+
+  .mtb-file {
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .progress-track {
+    width: 100%;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--surface-alt);
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    background: var(--accent);
+    border-radius: 2px;
+    transition: width 0.12s linear;
+  }
+
+  .mtb-stats {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--text);
+  }
+
+  /* Nearby Peers & Recent History */
+  .main-content {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .section-peers {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .sec-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .sec-title {
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  .count-pill {
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 9px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .peers-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .peer-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    text-align: left;
+  }
+
+  .peer-card.locked {
+    opacity: 0.7;
+    cursor: default;
+  }
+
+  .peer-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .peer-name {
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 1;
+  }
+
+  .peer-bot {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .peer-action {
+    color: var(--accent);
+    font-weight: 500;
+  }
+
+  .peer-card.locked .peer-action {
+    color: var(--text-muted);
+  }
+
+  .signal-bars {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 1.5px;
+    height: 12px;
+  }
+
+  .signal-bars span {
+    width: 2.5px;
+    border-radius: 1px;
+    background: var(--border-strong);
+  }
+
+  .signal-bars span.on {
+    background: var(--accent);
+  }
+
+  .section-history {
+    flex: 1;
+    min-height: 0;
+    padding: 9px 12px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .history-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+
+  .history-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-top: 1px solid var(--border);
+  }
+
+  .history-row:first-child {
+    border-top: none;
+  }
+
+  .history-row:hover {
+    background: var(--hover);
+  }
+
+  .dir-chip {
+    width: 20px;
+    height: 20px;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  .dir-chip.rx-ok { background: var(--success-soft); color: var(--success); }
+  .dir-chip.tx-ok { background: var(--accent-soft); color: var(--accent); }
+  .dir-chip.fail { background: var(--danger-soft); color: var(--danger); }
+  .dir-chip.cancel { background: var(--surface-alt); color: var(--text-muted); }
+
+  .history-info {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .history-name {
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .history-sub {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .history-meta {
+    text-align: right;
+    flex-shrink: 0;
+  }
+
+  .dir-bar {
+    height: 32px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    flex-shrink: 0;
+  }
+
+  .dir-path {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text);
+  }
+
+  /* ==================== UPDATED 6-ITEM SETTINGS DIALOG ==================== */
+  .dialog-backdrop {
+    position: absolute;
+    inset: 30px 0 0 0;
+    background: rgba(15, 20, 26, 0.42);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    z-index: 20;
+  }
+
+  .dialog-backdrop.hidden {
+    display: none;
+  }
+
+  .settings-panel {
+    width: 100%;
+    max-width: 376px;
+    max-height: 100%;
+    overflow-y: auto;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+
+  .settings-title {
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .setting-group {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .setting-group-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+
+  .setting-divider {
+    height: 1px;
+    background: var(--border);
+    margin: 1px 0;
+  }
+
+  .check-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 12.5px;
+  }
+
+  .check-row input[type="checkbox"],
+  .radio-item input[type="radio"] {
+    accent-color: var(--accent);
+    margin-top: 2px;
+    cursor: pointer;
+  }
+
+  .check-hint {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 1px;
+    line-height: 1.35;
+  }
+
+  .radio-row {
+    display: flex;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  .radio-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+
+  .dir-picker-box {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+    background: var(--surface-alt);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    font-size: 12px;
+  }
+
+  /* ==================== BOTTOM-RIGHT RECEIVE OVERLAY STAGE ==================== */
+  .overlay-anchor {
+    position: fixed;
+    right: 16px;
+    bottom: 60px;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+  }
+
+  .overlay-window {
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    box-shadow: var(--overlay-shadow);
+    overflow: hidden;
+    position: relative;
+    transition: opacity 0.16s ease, transform 0.16s ease;
+  }
+
+  .overlay-window.hidden {
+    opacity: 0;
+    transform: translateY(10px);
+    pointer-events: none;
+  }
+
+  .overlay-hover-tag {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    background: var(--surface-alt);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 1px 5px;
+  }
+
+  /* ---------- VARIANT A: 精密硬件单栏条 (332px) ---------- */
+  .var-a {
+    width: 332px;
+  }
+
+  .var-a-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px 8px 11px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .var-a-head-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .var-a-body {
+    padding: 10px 12px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .var-a-file-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .var-a-file-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    background: var(--surface-alt);
+    border: 1px solid var(--border);
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .var-a-file-icon.ok { background: var(--success-soft); color: var(--success); border-color: transparent; }
+  .var-a-file-icon.fail { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
+  .var-a-file-icon.warn { background: var(--warning-soft); color: var(--warning); border-color: transparent; }
+
+  .var-a-file-meta {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .var-a-filename {
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .var-a-sub {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    margin-top: 2px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .var-a-actions-split {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    padding-top: 2px;
+  }
+
+  .var-a-actions-split .btn-compact {
+    height: 28px;
+    font-size: 12px;
+  }
+
+  .var-a-done-btns {
+    display: flex;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .var-a-rail {
+    height: 3px;
+    width: 100%;
+    background: var(--surface-alt);
+  }
+
+  .var-a-rail-fill {
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.12s linear;
+  }
+
+  .var-a-rail-fill.success { background: var(--success); }
+  .var-a-rail-fill.warning { background: var(--warning); }
+  .var-a-rail-fill.danger { background: var(--danger); }
+  .var-a-rail-fill.paused { opacity: 0.45; }
+
+  /* ---------- VARIANT B: 纵向文件聚焦卡片 (296px) ---------- */
+  .var-b {
+    width: 296px;
+    padding: 12px 14px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+
+  .var-b-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  .var-b-sender {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-weight: 500;
+    color: var(--text);
+  }
+
+  .var-b-sender-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .var-b-hero {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .var-b-emblem {
+    width: 46px;
+    height: 46px;
+    border-radius: 10px;
+    background: var(--surface-alt);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    position: relative;
+  }
+
+  .var-b-emblem.ask {
+    background: var(--warning-soft);
+    border-color: color-mix(in srgb, var(--warning) 35%, var(--border));
+    color: var(--warning);
+  }
+
+  .var-b-emblem.done {
+    background: var(--success-soft);
+    border-color: color-mix(in srgb, var(--success) 35%, var(--border));
+    color: var(--success);
+  }
+
+  .var-b-emblem.fail {
+    background: var(--danger-soft);
+    border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
+    color: var(--danger);
+  }
+
+  .var-b-ext {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+
+  .var-b-ring {
+    width: 46px;
+    height: 46px;
+    position: relative;
+    flex-shrink: 0;
+  }
+
+  .var-b-ring svg {
+    transform: rotate(-90deg);
+    display: block;
+  }
+
+  .var-b-ring-pct {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent);
+  }
+
+  .var-b-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .var-b-filename {
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 1.3;
+    word-break: break-all;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .var-b-detail {
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  .var-b-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 7px;
+    padding-top: 2px;
+    border-top: 1px solid var(--border);
+    padding-top: 9px;
+  }
+
+  .var-b-footer.between {
+    justify-content: space-between;
+  }
+
+  .var-b-footer.equal {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .var-b-footer.single {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  .var-b-footer .btn-compact {
+    height: 28px;
+    font-size: 12px;
+  }
+
+  /* ---------- VARIANT C: 宽幅横排快捷托盘 (396px, 低矮) ---------- */
+  .var-c {
+    width: 396px;
+    display: flex;
+    align-items: stretch;
+    min-height: 68px;
+  }
+
+  .var-c-accent-edge {
+    width: 3.5px;
+    flex-shrink: 0;
+    background: var(--accent);
+  }
+
+  .var-c-accent-edge.ask { background: var(--warning); }
+  .var-c-accent-edge.done { background: var(--success); }
+  .var-c-accent-edge.fail { background: var(--danger); }
+
+  .var-c-main {
+    flex: 1;
+    min-width: 0;
+    padding: 9px 11px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 5px;
+  }
+
+  .var-c-line1 {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .var-c-filename {
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .var-c-metric {
+    font-size: 11px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .var-c-line2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  .var-c-actions {
+    border-left: 1px solid var(--border);
+    padding: 0 9px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    background: color-mix(in srgb, var(--bg) 55%, var(--surface));
+    flex-shrink: 0;
+  }
+
+  .var-c-icon-action {
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .var-c-icon-action:hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .var-c-icon-action.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-text);
+  }
+
+  .var-c-icon-action.primary:hover {
+    background: var(--accent-hover);
+  }
+
+  /* ==================== SIMULATED EXPLORER FEEDBACK TOAST ==================== */
+  .shell-feedback {
+    position: fixed;
+    left: 50%;
+    top: 22px;
+    transform: translateX(-50%) translateY(-10px);
+    background: var(--surface);
+    border: 1px solid var(--accent);
+    border-radius: 7px;
+    box-shadow: var(--overlay-shadow);
+    padding: 8px 13px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+    z-index: 60;
+  }
+
+  .shell-feedback.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  /* ==================== WINDOWS 11 TASKBAR ==================== */
+  .taskbar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 44px;
+    background: var(--taskbar-bg);
+    border-top: 1px solid var(--taskbar-border);
+    backdrop-filter: blur(14px);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    z-index: 25;
+  }
+
+  .taskbar-left {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .taskbar-tray {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .tray-btn {
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--text);
+  }
+
+  .tray-btn:hover {
+    background: var(--hover);
+  }
+
+  .tray-btn.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .taskbar-clock {
+    text-align: right;
+    font-size: 11px;
+    line-height: 1.25;
+    padding-left: 6px;
+    color: var(--text);
+  }
+
+  /* ==================== UI.md FLOATING VARIANT SWITCHER ==================== */
+  .variant-switcher {
+    position: fixed;
+    left: 50%;
+    bottom: 56px;
+    transform: translateX(-50%);
+    z-index: 50;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+    border-radius: 999px;
+    background: #111418;
+    color: #F2F5F7;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+    font-size: 12px;
+  }
+
+  .switcher-arrow {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #CBD5E1;
+  }
+
+  .switcher-arrow:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: #FFFFFF;
+  }
+
+  .switcher-label {
+    padding: 0 10px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .switcher-key {
+    color: #5EEAD4;
+    font-family: var(--font-mono);
+    font-weight: 700;
+    margin-right: 6px;
+  }
+
+  .switcher-hint {
+    font-size: 10.5px;
+    color: #8B95A0;
+    padding-right: 6px;
+  }
+
+  /* Helper for icons */
+  .ic {
+    width: 14px;
+    height: 14px;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+
+  .ic-12 { width: 12px; height: 12px; }
+  .ic-16 { width: 16px; height: 16px; }
+
+  @media (max-width: 960px) {
+    .main-window { width: 380px; left: 12px; }
+    .proto-console { width: 320px; right: 12px; }
+  }
+</style>
+</head>
+<body data-theme="light">
+<div class="desktop">
+  <div class="desktop-grid-hint"></div>
+
+  <!-- Simulated Shell Action Feedback -->
+  <div id="shellFeedback" class="shell-feedback" role="status" aria-live="polite">
+    <svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent)">
+      <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.3 1.5h5.1A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"/>
+    </svg>
+    <span id="shellFeedbackText"></span>
+  </div>
+
+  <!-- ==================== SIMULATED REAL MAIN WINDOW ==================== -->
+  <section id="mainWindow" class="main-window" aria-label="隔空投送主窗口">
+    <div class="win-titlebar">
+      <svg class="ic ic-12" viewBox="0 0 16 16" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="8" cy="11.5" r="1.4" fill="var(--accent)"/>
+        <path d="M5.2 9.4a4 4 0 0 1 5.6 0M2.8 7a7.4 7.4 0 0 1 10.4 0"/>
+      </svg>
+      <span class="win-titlebar-title">隔空投送</span>
+      <div class="win-caption-btns">
+        <button class="win-caption-btn" title="最小化到托盘" onclick="toggleMainWindow(false)">&#8211;</button>
+        <button class="win-caption-btn close" title="隐藏到系统托盘" onclick="toggleMainWindow(false)">&#10005;</button>
+      </div>
+    </div>
+
+    <!-- Hardware Header Strip -->
+    <div class="hw-header">
+      <div id="hwLed" class="led-badge led-ready">
+        <div class="led-halo"><div class="led-dot"></div></div>
+      </div>
+      <div class="hw-meta">
+        <div class="hw-name">ESP32-C5 AirDrop</div>
+        <div class="hw-sub">
+          <span id="hwStatusText">就绪</span>
+          <span class="vsep"></span>
+          <span class="mono">COM7</span>
+          <span class="vsep"></span>
+          <span class="tnum">信道 149</span>
+          <span class="vsep"></span>
+          <span>已同步</span>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:2px;">
+        <button class="icon-btn" title="桥接器诊断（原型占位）" onclick="showShellFeedback('诊断窗口保持现有设计不变')">
+          <svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8.5h3l1.7-4.2 2.4 7.4 1.9-3.2h4"/></svg>
+        </button>
+        <button id="settingsBtn" class="icon-btn" title="设置" onclick="toggleSettings(true)">
+          <svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M12.9 9.7a1.1 1.1 0 0 0 .22 1.2l.04.04a1.3 1.3 0 1 1-1.84 1.84l-.04-.04a1.1 1.1 0 0 0-1.2-.22 1.1 1.1 0 0 0-.67 1.01v.12a1.3 1.3 0 1 1-2.6 0v-.06a1.1 1.1 0 0 0-.72-1.01 1.1 1.1 0 0 0-1.2.22l-.04.04a1.3 1.3 0 1 1-1.84-1.84l.04-.04a1.1 1.1 0 0 0 .22-1.2 1.1 1.1 0 0 0-1.01-.67h-.12a1.3 1.3 0 1 1 0-2.6h.06a1.1 1.1 0 0 0 1.01-.72 1.1 1.1 0 0 0-.22-1.2l-.04-.04a1.3 1.3 0 1 1 1.84-1.84l.04.04a1.1 1.1 0 0 0 1.2.22h.05a1.1 1.1 0 0 0 .67-1.01v-.12a1.3 1.3 0 1 1 2.6 0v.06a1.1 1.1 0 0 0 .67 1.01 1.1 1.1 0 0 0 1.2-.22l.04-.04a1.3 1.3 0 1 1 1.84 1.84l-.04.04a1.1 1.1 0 0 0-.22 1.2v.05a1.1 1.1 0 0 0 1.01.67h.12a1.3 1.3 0 1 1 0 2.6h-.06a1.1 1.1 0 0 0-1.01.67Z"/></svg>
+        </button>
+        <span style="width:2px;"></span>
+        <button class="btn-compact" onclick="showShellFeedback('原型中保持桥接器连接态')">断开</button>
+      </div>
+    </div>
+
+    <!-- Main Window Synced Active Transfer / Pending Ask Bar -->
+    <div id="mainTransferBar" class="main-transfer-bar hidden"></div>
+
+    <!-- Main Content -->
+    <div class="main-content">
+      <div class="section-peers">
+        <div class="sec-head">
+          <span class="sec-title">附近苹果设备</span>
+          <span class="count-pill tnum">2 台</span>
+          <span style="flex:1"></span>
+          <button class="btn-ghost" id="refreshBtn">
+            <svg class="ic ic-12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 8a5.2 5.2 0 1 1-1.4-3.55"/><path d="M13.3 2.7v2.4h-2.4"/></svg>
+            刷新列表
+          </button>
+        </div>
+        <div id="peersGrid" class="peers-grid">
+          <div class="peer-card">
+            <div class="peer-top">
+              <span class="signal-bars"><span class="on" style="height:4px"></span><span class="on" style="height:6px"></span><span class="on" style="height:9px"></span><span class="on" style="height:12px"></span></span>
+              <span class="peer-name">Curtion 的 iPhone</span>
+            </div>
+            <div class="peer-bot">
+              <span style="flex:1">隔空投送</span>
+              <span class="mono">-48 dBm</span>
+              <span class="peer-action">发文件</span>
+            </div>
+          </div>
+          <div class="peer-card">
+            <div class="peer-top">
+              <span class="signal-bars"><span class="on" style="height:4px"></span><span class="on" style="height:6px"></span><span class="on" style="height:9px"></span><span style="height:12px"></span></span>
+              <span class="peer-name">Mac mini</span>
+            </div>
+            <div class="peer-bot">
+              <span style="flex:1">隔空投送</span>
+              <span class="mono">-59 dBm</span>
+              <span class="peer-action">发文件</span>
+            </div>
+          </div>
+        </div>
+        <div id="peersHint" style="font-size:11px;color:var(--text-muted)">将单个文件拖到苹果设备上即可发送。</div>
+      </div>
+
+      <div class="section-history">
+        <div class="sec-head">
+          <span class="sec-title">最近传输</span>
+          <span id="historyCount" class="count-pill tnum">2</span>
+          <span style="flex:1"></span>
+          <button class="btn-ghost" onclick="clearHistory()">清空记录</button>
+        </div>
+        <div id="historyList" class="history-list"></div>
+      </div>
+    </div>
+
+    <div class="dir-bar">
+      <svg class="ic ic-12" viewBox="0 0 16 16" fill="none" stroke="var(--text-muted)" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.3 1.5h5.1A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"/></svg>
+      <span style="color:var(--text-muted)">保存目录</span>
+      <span class="dir-path" title="C:\Users\Curtion\Downloads\AirDrop">C:\Users\Curtion\Downloads\AirDrop</span>
+      <button class="btn-ghost" onclick="showShellFeedback('打开保存目录：C:\\Users\\Curtion\\Downloads\\AirDrop')">打开</button>
+      <button class="btn-ghost" onclick="toggleSettings(true)">更改</button>
+    </div>
+
+    <!-- Updated 6-item Settings Dialog -->
+    <div id="settingsBackdrop" class="dialog-backdrop hidden" onclick="if(event.target===this) toggleSettings(false)">
+      <div class="settings-panel" role="dialog" aria-label="设置">
+        <div class="settings-title">设置</div>
+
+        <label class="check-row">
+          <input type="checkbox" id="setLogin" checked>
+          <span>开机自启动</span>
+        </label>
+
+        <div class="setting-group">
+          <div class="setting-group-label">默认保存目录</div>
+          <div class="dir-picker-box">
+            <span class="dir-path">C:\Users\Curtion\Downloads\AirDrop</span>
+            <button class="btn-compact" onclick="showShellFeedback('弹出系统目录选择器')">选择目录</button>
+          </div>
+        </div>
+
+        <div class="setting-divider"></div>
+
+        <!-- New 3 Receive Settings -->
+        <div class="setting-group">
+          <div class="setting-group-label">接收方式</div>
+          <div class="radio-row">
+            <label class="radio-item">
+              <input type="radio" name="acceptMode" value="manual" checked onchange="setAcceptMode('manual')">
+              <span>手动接受</span>
+            </label>
+            <label class="radio-item">
+              <input type="radio" name="acceptMode" value="auto" onchange="setAcceptMode('auto')">
+              <span>自动接受</span>
+            </label>
+          </div>
+          <div class="check-hint">手动接受时，每次收到苹果设备投送请求都会在右下角弹窗确认。</div>
+        </div>
+
+        <label class="check-row">
+          <input type="checkbox" id="setShowOverlay" checked onchange="setShowOverlay(this.checked)">
+          <div>
+            <div>显示接收浮窗</div>
+            <div class="check-hint">接收时在右下角显示进度，完成后停留 10 秒以便快速打开。</div>
+          </div>
+        </label>
+
+        <label class="check-row">
+          <input type="checkbox" id="setAutoOpen" onchange="setAutoOpen(this.checked)">
+          <div>
+            <div>接收完成后自动打开文件夹</div>
+            <div class="check-hint">接收成功后直接打开目录并定位文件，不再停留完成浮窗。</div>
+          </div>
+        </label>
+
+        <div class="setting-divider"></div>
+
+        <div class="setting-group">
+          <div class="setting-group-label">外观主题</div>
+          <div class="radio-row">
+            <label class="radio-item">
+              <input type="radio" name="themeMode" value="light" checked onchange="setTheme('light')">
+              <span>浅色</span>
+            </label>
+            <label class="radio-item">
+              <input type="radio" name="themeMode" value="dark" onchange="setTheme('dark')">
+              <span>深色</span>
+            </label>
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:flex-end;margin-top:2px;">
+          <button class="btn-compact primary" onclick="toggleSettings(false)">完成</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== PROTOTYPE CONSOLE (TOP-RIGHT) ==================== -->
+  <aside id="protoConsole" class="proto-console" aria-label="原型演示控制台">
+    <div class="proto-console-head">
+      <span class="proto-badge">原型控制台（非正式界面）</span>
+      <button class="proto-collapse-btn" id="collapseConsoleBtn" onclick="toggleConsole()">收起</button>
+    </div>
+    <div class="proto-console-body">
+      <div>
+        <div class="proto-section-label">1. 模拟苹果设备发起接收（按当前 3 项设置完整走一遍）</div>
+        <div class="proto-btn-row">
+          <button class="proto-btn primary" onclick="simulateIncoming('single')">发来单文件 (PDF)</button>
+          <button class="proto-btn primary" onclick="simulateIncoming('multi')">发来多文件 (3 项)</button>
+          <button class="proto-btn" onclick="toggleSettings(true)">打开 6 项设置</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="proto-section-label">2. 直接查看任意浮窗状态（便于对比 A / B / C 视觉）</div>
+        <div class="proto-btn-row">
+          <button class="proto-btn" data-jump="ask" onclick="jumpState('ask')">授权确认</button>
+          <button class="proto-btn" data-jump="progress" onclick="jumpState('progress')">传输进度</button>
+          <button class="proto-btn" data-jump="done-single" onclick="jumpState('done-single')">完成(单文件)</button>
+          <button class="proto-btn" data-jump="done-multi" onclick="jumpState('done-multi')">完成(多文件)</button>
+          <button class="proto-btn danger-outline" data-jump="failed" onclick="jumpState('failed')">失败/取消</button>
+          <button class="proto-btn" data-jump="idle" onclick="jumpState('idle')">收起</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="proto-section-label">3. 快捷切换设置与桌面环境</div>
+        <div class="proto-btn-row">
+          <button class="proto-btn" id="quickAccept" onclick="setAcceptMode(state.prefs.acceptMode === 'manual' ? 'auto' : 'manual')"></button>
+          <button class="proto-btn" id="quickOverlay" onclick="setShowOverlay(!state.prefs.showOverlay)"></button>
+          <button class="proto-btn" id="quickAutoOpen" onclick="setAutoOpen(!state.prefs.autoOpenFolder)"></button>
+          <button class="proto-btn" id="quickTheme" onclick="setTheme(state.theme === 'light' ? 'dark' : 'light')"></button>
+          <button class="proto-btn" id="quickMain" onclick="toggleMainWindow(!state.mainVisible)"></button>
+        </div>
+      </div>
+
+      <div>
+        <div class="proto-section-label">当前状态与命中规则</div>
+        <dl class="proto-state-box">
+          <dt>浮窗方案</dt><dd id="stVariant"></dd>
+          <dt>浮窗阶段</dt><dd id="stStage"></dd>
+          <dt>当前配置</dt><dd id="stConfig"></dd>
+          <dt>规则说明</dt><dd id="stRule"></dd>
+        </dl>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ==================== BOTTOM-RIGHT RECEIVE OVERLAY ==================== -->
+  <div class="overlay-anchor">
+    <div id="overlayRoot" class="overlay-window hidden"
+         onmouseenter="onOverlayHover(true)"
+         onmouseleave="onOverlayHover(false)"></div>
+  </div>
+
+  <!-- ==================== FLOATING VARIANT SWITCHER (UI.md) ==================== -->
+  <nav class="variant-switcher" aria-label="界面方案切换">
+    <button class="switcher-arrow" title="上一个方案 (←)" onclick="cycleVariant(-1)">&#8592;</button>
+    <div class="switcher-label">
+      <span class="switcher-key" id="switcherKey">A</span>
+      <span id="switcherName">精密硬件单栏条</span>
+    </div>
+    <span class="switcher-hint">←/→</span>
+    <button class="switcher-arrow" title="下一个方案 (→)" onclick="cycleVariant(1)">&#8594;</button>
+  </nav>
+
+  <!-- ==================== SIMULATED WINDOWS 11 TASKBAR ==================== -->
+  <footer class="taskbar">
+    <div class="taskbar-left">
+      <span>Windows 桌面模拟区</span>
+      <span class="vsep"></span>
+      <span>支持 URL 参数 <span class="mono">?variant=A|B|C</span> 分享当前方案</span>
+    </div>
+    <div class="taskbar-tray">
+      <button id="trayToggleBtn" class="tray-btn active" onclick="toggleMainWindow(!state.mainVisible)" title="点击显示/隐藏隔空投送主窗口">
+        <svg class="ic ic-12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="8" cy="11.5" r="1.4" fill="currentColor"/>
+          <path d="M5.2 9.4a4 4 0 0 1 5.6 0M2.8 7a7.4 7.4 0 0 1 10.4 0"/>
+        </svg>
+        <span>隔空投送</span>
+      </button>
+      <div class="taskbar-clock mono">
+        <div>19:25</div>
+        <div>2026/12/07</div>
+      </div>
+    </div>
+  </footer>
+</div>
+
+<script>
+  // ==================== PROTOTYPE STATE (IN-MEMORY ONLY) ====================
+  const VARIANTS = [
+    { key: 'A', name: '精密硬件单栏条' },
+    { key: 'B', name: '纵向文件聚焦卡片' },
+    { key: 'C', name: '宽幅横排快捷托盘' },
+  ];
+
+  const SAMPLES = {
+    single: {
+      peer: 'Curtion 的 iPhone',
+      name: 'ESP32-C5 原理图修订版_v2.pdf',
+      ext: 'PDF',
+      fileCount: 1,
+      totalBytes: 15518924, // 14.8 MiB
+      path: 'C:\\Users\\Curtion\\Downloads\\AirDrop\\ESP32-C5 原理图修订版_v2.pdf',
+    },
+    multi: {
+      peer: 'Mac mini',
+      name: '现场实测照片_01.jpg',
+      ext: '3 项',
+      fileCount: 3,
+      totalBytes: 44879052, // 42.8 MiB
+      path: 'C:\\Users\\Curtion\\Downloads\\AirDrop\\现场实测照片_01.jpg',
+    },
+  };
+
+  const state = {
+    variant: 'A',
+    theme: 'light',
+    mainVisible: true,
+    settingsOpen: false,
+    prefs: {
+      acceptMode: 'manual', // 'manual' | 'auto'
+      showOverlay: true,
+      autoOpenFolder: false,
+    },
+    // overlay / receive machine
+    stage: 'ask', // 'idle' | 'ask' | 'progress' | 'done' | 'failed'
+    overlayDismissedDuringProgress: false,
+    hovered: false,
+    transfer: {
+      ...SAMPLES.single,
+      bytes: 0,
+      rate: 0,
+      askRemaining: 60,
+      doneRemaining: 10,
+      failReason: '',
+    },
+    history: [
+      { id: 1, dir: 'receive', status: 'success', name: 'IMG_4821.HEIC', count: 1, peer: 'Curtion 的 iPhone', total: 4404019, time: '12-07 18:42' },
+      { id: 2, dir: 'send', status: 'success', name: 'esp32-airdrop-v2.bin', count: 1, peer: 'Mac mini', total: 2202009, time: '12-07 17:15' },
+    ],
+  };
+
+  let tickTimer = null;
+  let shellToastTimer = null;
+
+  // ==================== URL PARAM VARIANT SYNC (UI.md) ====================
+  function readInitialVariant() {
+    const params = new URLSearchParams(window.location.search);
+    const v = (params.get('variant') || '').toUpperCase();
+    if (VARIANTS.some(item => item.key === v)) return v;
+    const hashMatch = window.location.hash.match(/variant=([ABC])/i);
+    if (hashMatch) return hashMatch[1].toUpperCase();
+    return 'A';
+  }
+
+  function writeVariantToURL(key) {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('variant', key);
+      window.history.replaceState(null, '', url.toString());
+    } catch {
+      window.location.hash = 'variant=' + key;
+    }
+  }
+
+  function setVariant(key) {
+    state.variant = key;
+    writeVariantToURL(key);
+    render();
+  }
+
+  function cycleVariant(delta) {
+    const idx = VARIANTS.findIndex(v => v.key === state.variant);
+    const next = VARIANTS[(idx + delta + VARIANTS.length) % VARIANTS.length];
+    setVariant(next.key);
+  }
+
+  // ==================== FORMATTERS & ICONS ====================
+  function formatBytes(n) {
+    const kib = 1024;
+    if (n >= kib * kib * kib) return (n / (kib * kib * kib)).toFixed(2) + ' GiB';
+    if (n >= kib * kib) return (n / (kib * kib)).toFixed(2) + ' MiB';
+    if (n >= kib) return (n / kib).toFixed(1) + ' KiB';
+    return n + ' B';
+  }
+
+  function displayTitle(t) {
+    return t.fileCount > 1 ? `${t.name} 等 ${t.fileCount} 个文件` : t.name;
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  }
+
+  const ICONS = {
+    close: `<svg class="ic ic-12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>`,
+    file: `<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.2h5.2L12.5 5.5V13a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V3a.8.8 0 0 1 .8-.8Z"/><path d="M9 2.3v3.3h3.3"/></svg>`,
+    openFile: `<svg class="ic ic-12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3.5H3.8a1 1 0 0 0-1 1v7.7a1 1 0 0 0 1 1h7.7a1 1 0 0 0 1-1V9.5"/><path d="M9.5 2.8h3.7v3.7"/><path d="M13 3 7.5 8.5"/></svg>`,
+    folder: `<svg class="ic ic-12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.3 1.5h5.1A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"/></svg>`,
+    check: `<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 8.4 6.4 11.6 12.8 4.8"/></svg>`,
+    alert: `<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M8 5.2v3.4M8 11h.01"/></svg>`,
+    arrowDown: `<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v9M4.6 8.8 8 12.2l3.4-3.4"/></svg>`,
+  };
+
+  // ==================== RECEIVE STATE TRANSITIONS ====================
+  function stopTicker() {
+    if (tickTimer) {
+      clearInterval(tickTimer);
+      tickTimer = null;
+    }
+  }
+
+  function simulateIncoming(kind) {
+    stopTicker();
+    const sample = SAMPLES[kind] || SAMPLES.single;
+    state.transfer = {
+      ...sample,
+      bytes: 0,
+      rate: 0,
+      askRemaining: 60,
+      doneRemaining: 10,
+      failReason: '',
+    };
+    state.overlayDismissedDuringProgress = false;
+    state.hovered = false;
+
+    if (state.prefs.acceptMode === 'manual') {
+      state.stage = 'ask';
+      startAskTicker();
+    } else {
+      startProgress();
+    }
+    render();
+  }
+
+  function startAskTicker() {
+    stopTicker();
+    tickTimer = setInterval(() => {
+      if (state.stage !== 'ask') return stopTicker();
+      state.transfer.askRemaining -= 1;
+      if (state.transfer.askRemaining <= 0) {
+        stopTicker();
+        state.stage = 'idle';
+        showShellFeedback('接收授权 60 秒超时，已自动拒绝并释放通道（不记入历史）');
+      }
+      render();
+    }, 1000);
+  }
+
+  function acceptReceive() {
+    if (state.stage !== 'ask') return;
+    startProgress();
+    render();
+  }
+
+  function rejectReceive() {
+    if (state.stage !== 'ask') return;
+    stopTicker();
+    state.stage = 'idle';
+    showShellFeedback('已拒绝来自 ' + state.transfer.peer + ' 的接收请求（不记入最近传输）');
+    render();
+  }
+
+  function startProgress() {
+    stopTicker();
+    state.stage = 'progress';
+    state.transfer.bytes = Math.round(state.transfer.totalBytes * 0.04);
+    state.transfer.rate = 4120000;
+    tickTimer = setInterval(() => {
+      if (state.stage !== 'progress') return stopTicker();
+      const step = Math.round(state.transfer.totalBytes * 0.085);
+      state.transfer.bytes = Math.min(state.transfer.totalBytes, state.transfer.bytes + step);
+      state.transfer.rate = Math.round(3500000 + Math.random() * 1400000);
+      if (state.transfer.bytes >= state.transfer.totalBytes) {
+        completeReceive();
+        return;
+      }
+      render();
+    }, 220);
+  }
+
+  function completeReceive() {
+    stopTicker();
+    const now = new Date();
+    const ts = `${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    state.history.unshift({
+      id: Date.now(),
+      dir: 'receive',
+      status: 'success',
+      name: state.transfer.name,
+      count: state.transfer.fileCount,
+      peer: state.transfer.peer,
+      total: state.transfer.totalBytes,
+      time: ts,
+    });
+
+    if (state.prefs.autoOpenFolder) {
+      state.stage = 'idle';
+      showShellFeedback('已自动打开文件夹并选中：' + state.transfer.path);
+      render();
+      return;
+    }
+
+    if (!state.prefs.showOverlay || state.overlayDismissedDuringProgress) {
+      state.stage = 'idle';
+      render();
+      return;
+    }
+
+    state.stage = 'done';
+    state.transfer.doneRemaining = 10;
+    startDoneTicker();
+    render();
+  }
+
+  function startDoneTicker() {
+    stopTicker();
+    tickTimer = setInterval(() => {
+      if (state.stage !== 'done' && state.stage !== 'failed') return stopTicker();
+      if (state.hovered) return;
+      state.transfer.doneRemaining = Math.max(0, +(state.transfer.doneRemaining - 0.2).toFixed(1));
+      if (state.transfer.doneRemaining <= 0) {
+        stopTicker();
+        state.stage = 'idle';
+      }
+      render();
+    }, 200);
+  }
+
+  function cancelActiveTransfer() {
+    if (state.stage !== 'progress') return;
+    stopTicker();
+    state.history.unshift({
+      id: Date.now(),
+      dir: 'receive',
+      status: 'cancelled',
+      name: state.transfer.name,
+      count: state.transfer.fileCount,
+      peer: state.transfer.peer,
+      total: state.transfer.bytes,
+      time: '刚刚',
+    });
+    if (state.prefs.showOverlay && !state.overlayDismissedDuringProgress) {
+      state.stage = 'failed';
+      state.transfer.failReason = '已取消接收';
+      state.transfer.doneRemaining = 10;
+      startDoneTicker();
+    } else {
+      state.stage = 'idle';
+    }
+    render();
+  }
+
+  function closeOverlayX() {
+    if (state.stage === 'ask') {
+      rejectReceive();
+      return;
+    }
+    if (state.stage === 'progress') {
+      state.overlayDismissedDuringProgress = true;
+      showShellFeedback('已隐藏本次浮窗，后台仍继续接收');
+      render();
+      return;
+    }
+    stopTicker();
+    state.stage = 'idle';
+    render();
+  }
+
+  function openReceivedFile() {
+    stopTicker();
+    showShellFeedback('使用默认应用打开文件：' + state.transfer.name);
+    state.stage = 'idle';
+    render();
+  }
+
+  function revealReceivedFolder() {
+    stopTicker();
+    showShellFeedback('在资源管理器中定位并选中：' + state.transfer.path);
+    state.stage = 'idle';
+    render();
+  }
+
+  function onOverlayHover(isHovered) {
+    state.hovered = isHovered;
+    if (state.stage === 'done' || state.stage === 'failed') {
+      renderOverlayOnly();
+    }
+  }
+
+  // Instant jump buttons for visual comparison across variants
+  function jumpState(target) {
+    stopTicker();
+    state.overlayDismissedDuringProgress = false;
+    state.hovered = false;
+    if (target === 'idle') {
+      state.stage = 'idle';
+    } else if (target === 'ask') {
+      state.transfer = { ...SAMPLES.single, bytes: 0, rate: 0, askRemaining: 58, doneRemaining: 10, failReason: '' };
+      state.stage = 'ask';
+    } else if (target === 'progress') {
+      state.transfer = { ...SAMPLES.single, bytes: Math.round(SAMPLES.single.totalBytes * 0.57), rate: 3780000, askRemaining: 60, doneRemaining: 10, failReason: '' };
+      state.stage = 'progress';
+      state.prefs.showOverlay = true;
+    } else if (target === 'done-single') {
+      state.transfer = { ...SAMPLES.single, bytes: SAMPLES.single.totalBytes, rate: 0, askRemaining: 60, doneRemaining: 9.2, failReason: '' };
+      state.stage = 'done';
+      state.prefs.showOverlay = true;
+      state.prefs.autoOpenFolder = false;
+    } else if (target === 'done-multi') {
+      state.transfer = { ...SAMPLES.multi, bytes: SAMPLES.multi.totalBytes, rate: 0, askRemaining: 60, doneRemaining: 8.6, failReason: '' };
+      state.stage = 'done';
+      state.prefs.showOverlay = true;
+      state.prefs.autoOpenFolder = false;
+    } else if (target === 'failed') {
+      state.transfer = { ...SAMPLES.single, bytes: Math.round(SAMPLES.single.totalBytes * 0.34), rate: 0, askRemaining: 60, doneRemaining: 9.0, failReason: '苹果设备已取消传输' };
+      state.stage = 'failed';
+      state.prefs.showOverlay = true;
+    }
+    render();
+  }
+
+  // ==================== SETTINGS & SHELL HELPERS ====================
+  function setAcceptMode(mode) {
+    state.prefs.acceptMode = mode;
+    render();
+  }
+
+  function setShowOverlay(v) {
+    state.prefs.showOverlay = v;
+    if (v) state.overlayDismissedDuringProgress = false;
+    render();
+  }
+
+  function setAutoOpen(v) {
+    state.prefs.autoOpenFolder = v;
+    render();
+  }
+
+  function setTheme(theme) {
+    state.theme = theme;
+    document.body.setAttribute('data-theme', theme);
+    render();
+  }
+
+  function toggleMainWindow(visible) {
+    state.mainVisible = visible;
+    render();
+  }
+
+  function toggleSettings(open) {
+    if (open && !state.mainVisible) state.mainVisible = true;
+    state.settingsOpen = open;
+    render();
+  }
+
+  function toggleConsole() {
+    const el = document.getElementById('protoConsole');
+    const collapsed = el.classList.toggle('collapsed');
+    document.getElementById('collapseConsoleBtn').textContent = collapsed ? '展开' : '收起';
+  }
+
+  function clearHistory() {
+    state.history = [];
+    render();
+  }
+
+  function showShellFeedback(msg) {
+    const el = document.getElementById('shellFeedback');
+    document.getElementById('shellFeedbackText').textContent = msg;
+    el.classList.add('show');
+    clearTimeout(shellToastTimer);
+    shellToastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+  }
+
+  // ==================== SHOULD OVERLAY BE VISIBLE ====================
+  function overlayVisible() {
+    if (state.stage === 'idle') return false;
+    if (state.stage === 'ask') return true; // 手动接受弹窗固定显示
+    if (state.stage === 'progress') return state.prefs.showOverlay && !state.overlayDismissedDuringProgress;
+    if (state.stage === 'done') return state.prefs.showOverlay && !state.prefs.autoOpenFolder;
+    if (state.stage === 'failed') return state.prefs.showOverlay;
+    return false;
+  }
+
+  function describeActiveRule() {
+    const { acceptMode, showOverlay, autoOpenFolder } = state.prefs;
+    if (acceptMode === 'manual') {
+      if (showOverlay && !autoOpenFolder) return '弹授权 → 同窗切进度 → 完成后停留 10 秒';
+      if (showOverlay && autoOpenFolder) return '弹授权 → 同窗切进度 → 完成后收起并自动打开文件夹';
+      if (!showOverlay && !autoOpenFolder) return '弹授权 → 点允许即收起 → 静默完成不弹窗';
+      return '弹授权 → 点允许即收起 → 完成后自动打开文件夹';
+    }
+    if (showOverlay && !autoOpenFolder) return '免授权 → 弹进度浮窗 → 完成后停留 10 秒';
+    if (showOverlay && autoOpenFolder) return '免授权 → 弹进度浮窗 → 完成后收起并自动打开文件夹';
+    if (!showOverlay && !autoOpenFolder) return '免授权 → 完全静默后台接收，不弹任何浮窗';
+    return '免授权 → 后台静默接收 → 完成后自动打开文件夹';
+  }
+
+  // ==================== OVERLAY VARIANT RENDERERS ====================
+  function renderVariantA(t, pct) {
+    const title = esc(displayTitle(t));
+    const peer = esc(t.peer);
+
+    if (state.stage === 'ask') {
+      const railPct = Math.round((t.askRemaining / 60) * 100);
+      return `
+        <div class="var-a">
+          <div class="var-a-head">
+            <div class="led-badge led-busy" style="width:20px;height:20px"><div class="led-halo"><div class="led-dot"></div></div></div>
+            <div class="var-a-head-title">${peer} 请求发送</div>
+            <span class="mono" style="font-size:11px;color:var(--text-muted)">${t.askRemaining}s</span>
+            <button class="icon-btn" style="width:22px;height:22px" title="拒绝" onclick="closeOverlayX()">${ICONS.close}</button>
+          </div>
+          <div class="var-a-body">
+            <div class="var-a-file-row">
+              <div class="var-a-file-icon warn">${ICONS.arrowDown}</div>
+              <div class="var-a-file-meta">
+                <div class="var-a-filename" title="${title}">${title}</div>
+                <div class="var-a-sub">
+                  <span class="mono">${formatBytes(t.totalBytes)}</span>
+                  <span>${t.fileCount} 个文件</span>
+                </div>
+              </div>
+            </div>
+            <div class="var-a-actions-split">
+              <button class="btn-compact" onclick="rejectReceive()">拒绝</button>
+              <button class="btn-compact primary" onclick="acceptReceive()">接受</button>
+            </div>
+          </div>
+          <div class="var-a-rail"><div class="var-a-rail-fill warning" style="width:${railPct}%"></div></div>
+        </div>
+      `;
+    }
+
+    if (state.stage === 'progress') {
+      return `
+        <div class="var-a">
+          <div class="var-a-head">
+            <div class="led-badge led-accent" style="width:20px;height:20px"><div class="led-halo"><div class="led-dot"></div></div></div>
+            <div class="var-a-head-title">接收 ← ${peer}</div>
+            <button class="btn-ghost" style="color:var(--danger)" onclick="cancelActiveTransfer()">取消</button>
+            <button class="icon-btn" style="width:22px;height:22px" title="隐藏浮窗（后台继续）" onclick="closeOverlayX()">${ICONS.close}</button>
+          </div>
+          <div class="var-a-body">
+            <div class="var-a-filename" title="${title}">${title}</div>
+            <div class="var-a-sub" style="justify-content:space-between;margin-top:0">
+              <span class="mono">${formatBytes(t.bytes)} / ${formatBytes(t.totalBytes)}</span>
+              <span class="mono" style="color:var(--text)">${pct}%</span>
+              <span class="mono">${formatBytes(t.rate)}/s</span>
+            </div>
+          </div>
+          <div class="var-a-rail"><div class="var-a-rail-fill" style="width:${pct}%"></div></div>
+        </div>
+      `;
+    }
+
+    if (state.stage === 'done') {
+      const sec = Math.ceil(t.doneRemaining);
+      const railPct = Math.round((t.doneRemaining / 10) * 100);
+      return `
+        <div class="var-a">
+          <div class="var-a-head">
+            <div class="led-badge led-ready" style="width:20px;height:20px"><div class="led-halo"><div class="led-dot"></div></div></div>
+            <div class="var-a-head-title">接收完成 · ${peer}</div>
+            ${state.hovered
+              ? `<span class="overlay-hover-tag">已暂停</span>`
+              : `<span class="mono" style="font-size:11px;color:var(--text-muted)">${sec}s</span>`}
+            <button class="icon-btn" style="width:22px;height:22px" title="关闭" onclick="closeOverlayX()">${ICONS.close}</button>
+          </div>
+          <div class="var-a-body">
+            <div class="var-a-file-row">
+              <div class="var-a-file-icon ok">${ICONS.check}</div>
+              <div class="var-a-file-meta">
+                <div class="var-a-filename" title="${title}">${title}</div>
+                <div class="var-a-sub"><span class="mono">${formatBytes(t.totalBytes)}</span></div>
+              </div>
+              <div class="var-a-done-btns">
+                ${t.fileCount === 1
+                  ? `<button class="btn-compact primary" title="打开文件" onclick="openReceivedFile()">${ICONS.openFile}打开</button>
+                     <button class="btn-compact" style="padding:0 7px" title="打开文件夹并定位文件" onclick="revealReceivedFolder()">${ICONS.folder}</button>`
+                  : `<button class="btn-compact primary" title="打开文件夹并定位首个文件" onclick="revealReceivedFolder()">${ICONS.folder}文件夹</button>`}
+              </div>
+            </div>
+          </div>
+          <div class="var-a-rail"><div class="var-a-rail-fill success ${state.hovered ? 'paused' : ''}" style="width:${railPct}%"></div></div>
+        </div>
+      `;
+    }
+
+    // failed / cancelled
+    const sec = Math.ceil(t.doneRemaining);
+    const railPct = Math.round((t.doneRemaining / 10) * 100);
+    return `
+      <div class="var-a">
+        <div class="var-a-head">
+          <div class="led-badge led-danger" style="width:20px;height:20px"><div class="led-halo"><div class="led-dot"></div></div></div>
+          <div class="var-a-head-title">接收未完成 · ${peer}</div>
+          <span class="mono" style="font-size:11px;color:var(--text-muted)">${sec}s</span>
+          <button class="icon-btn" style="width:22px;height:22px" title="关闭" onclick="closeOverlayX()">${ICONS.close}</button>
+        </div>
+        <div class="var-a-body">
+          <div class="var-a-file-row">
+            <div class="var-a-file-icon fail">${ICONS.alert}</div>
+            <div class="var-a-file-meta">
+              <div class="var-a-filename" title="${title}">${title}</div>
+              <div class="var-a-sub" style="color:var(--danger)">${esc(t.failReason)}</div>
+            </div>
+          </div>
+        </div>
+        <div class="var-a-rail"><div class="var-a-rail-fill danger ${state.hovered ? 'paused' : ''}" style="width:${railPct}%"></div></div>
+      </div>
+    `;
+  }
+
+  function renderVariantB(t, pct) {
+    const title = esc(displayTitle(t));
+    const peer = esc(t.peer);
+
+    if (state.stage === 'ask') {
+      return `
+        <div class="var-b">
+          <div class="var-b-top">
+            <span class="var-b-sender">
+              <span style="width:7px;height:7px;border-radius:50%;background:var(--warning);flex-shrink:0"></span>
+              <span class="var-b-sender-text">${peer} 想发送文件</span>
+            </span>
+            <span style="display:inline-flex;align-items:center;gap:4px">
+              <span class="mono">${t.askRemaining}s</span>
+              <button class="icon-btn" style="width:22px;height:22px" title="拒绝" onclick="closeOverlayX()">${ICONS.close}</button>
+            </span>
+          </div>
+          <div class="var-b-hero">
+            <div class="var-b-emblem ask">
+              ${ICONS.file}
+              <span class="var-b-ext">${esc(t.ext)}</span>
+            </div>
+            <div class="var-b-info">
+              <div class="var-b-filename" title="${title}">${title}</div>
+              <div class="var-b-detail mono">${formatBytes(t.totalBytes)} · ${t.fileCount} 个文件</div>
+            </div>
+          </div>
+          <div class="var-b-footer">
+            <button class="btn-compact" onclick="rejectReceive()">拒绝</button>
+            <button class="btn-compact primary" onclick="acceptReceive()">接受文件</button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (state.stage === 'progress') {
+      const r = 19;
+      const circ = 2 * Math.PI * r;
+      const offset = circ * (1 - pct / 100);
+      return `
+        <div class="var-b">
+          <div class="var-b-top">
+            <span class="var-b-sender">
+              <span style="width:7px;height:7px;border-radius:50%;background:var(--accent);flex-shrink:0"></span>
+              <span class="var-b-sender-text">正在接收 · ${peer}</span>
+            </span>
+            <button class="icon-btn" style="width:22px;height:22px" title="隐藏浮窗（后台继续）" onclick="closeOverlayX()">${ICONS.close}</button>
+          </div>
+          <div class="var-b-hero">
+            <div class="var-b-ring">
+              <svg width="46" height="46" viewBox="0 0 46 46">
+                <circle cx="23" cy="23" r="${r}" fill="none" stroke="var(--surface-alt)" stroke-width="3.5"/>
+                <circle cx="23" cy="23" r="${r}" fill="none" stroke="var(--accent)" stroke-width="3.5"
+                        stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"/>
+              </svg>
+              <div class="var-b-ring-pct">${pct}%</div>
+            </div>
+            <div class="var-b-info">
+              <div class="var-b-filename" title="${title}">${title}</div>
+              <div class="var-b-detail mono">${formatBytes(t.bytes)} / ${formatBytes(t.totalBytes)}</div>
+            </div>
+          </div>
+          <div class="var-b-footer between">
+            <span class="mono" style="font-size:11.5px;color:var(--text-muted)">${formatBytes(t.rate)}/s</span>
+            <button class="btn-compact danger" style="height:24px;font-size:11.5px" onclick="cancelActiveTransfer()">取消接收</button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (state.stage === 'done') {
+      const sec = Math.ceil(t.doneRemaining);
+      return `
+        <div class="var-b">
+          <div class="var-b-top">
+            <span class="var-b-sender">
+              <span style="width:7px;height:7px;border-radius:50%;background:var(--success);flex-shrink:0"></span>
+              <span class="var-b-sender-text">已接收自 ${peer}</span>
+            </span>
+            <span style="display:inline-flex;align-items:center;gap:4px">
+              ${state.hovered ? `<span class="overlay-hover-tag">悬停暂停</span>` : `<span class="mono">${sec}s</span>`}
+              <button class="icon-btn" style="width:22px;height:22px" title="关闭" onclick="closeOverlayX()">${ICONS.close}</button>
+            </span>
+          </div>
+          <div class="var-b-hero">
+            <div class="var-b-emblem done">${ICONS.check}</div>
+            <div class="var-b-info">
+              <div class="var-b-filename" title="${title}">${title}</div>
+              <div class="var-b-detail mono">${formatBytes(t.totalBytes)} · 已保存到 AirDrop</div>
+            </div>
+          </div>
+          ${t.fileCount === 1
+            ? `<div class="var-b-footer equal">
+                 <button class="btn-compact primary" onclick="openReceivedFile()">${ICONS.openFile}打开文件</button>
+                 <button class="btn-compact" onclick="revealReceivedFolder()">${ICONS.folder}打开文件夹</button>
+               </div>`
+            : `<div class="var-b-footer single">
+                 <button class="btn-compact primary" onclick="revealReceivedFolder()">${ICONS.folder}在文件夹中显示</button>
+               </div>`}
+        </div>
+      `;
+    }
+
+    const sec = Math.ceil(t.doneRemaining);
+    return `
+      <div class="var-b">
+        <div class="var-b-top">
+          <span class="var-b-sender">
+            <span style="width:7px;height:7px;border-radius:50%;background:var(--danger);flex-shrink:0"></span>
+            <span class="var-b-sender-text">接收中断 · ${peer}</span>
+          </span>
+          <span style="display:inline-flex;align-items:center;gap:4px">
+            <span class="mono">${sec}s</span>
+            <button class="icon-btn" style="width:22px;height:22px" title="关闭" onclick="closeOverlayX()">${ICONS.close}</button>
+          </span>
+        </div>
+        <div class="var-b-hero">
+          <div class="var-b-emblem fail">${ICONS.alert}</div>
+          <div class="var-b-info">
+            <div class="var-b-filename" title="${title}">${title}</div>
+            <div class="var-b-detail" style="color:var(--danger)">${esc(t.failReason)}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderVariantC(t, pct) {
+    const title = esc(displayTitle(t));
+    const peer = esc(t.peer);
+
+    if (state.stage === 'ask') {
+      return `
+        <div class="var-c">
+          <div class="var-c-accent-edge ask"></div>
+          <div class="var-c-main">
+            <div class="var-c-line1">
+              <div class="var-c-filename" title="${title}">${title}</div>
+              <span class="var-c-metric mono">${formatBytes(t.totalBytes)}</span>
+            </div>
+            <div class="var-c-line2">
+              <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${peer} 请求发送</span>
+              <span class="mono" style="margin-left:auto">${t.askRemaining}s</span>
+            </div>
+          </div>
+          <div class="var-c-actions">
+            <button class="btn-compact" style="height:28px" onclick="rejectReceive()">拒绝</button>
+            <button class="btn-compact primary" style="height:28px" onclick="acceptReceive()">接受</button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (state.stage === 'progress') {
+      return `
+        <div class="var-c">
+          <div class="var-c-accent-edge"></div>
+          <div class="var-c-main">
+            <div class="var-c-line1">
+              <div class="var-c-filename" title="${title}">${title}</div>
+              <span class="var-c-metric mono" style="color:var(--accent);font-weight:600">${pct}%</span>
+            </div>
+            <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+            <div class="var-c-line2" style="font-size:11px">
+              <span class="mono">${formatBytes(t.bytes)} / ${formatBytes(t.totalBytes)}</span>
+              <span class="mono" style="margin-left:auto">${formatBytes(t.rate)}/s</span>
+            </div>
+          </div>
+          <div class="var-c-actions" style="gap:4px">
+            <button class="btn-compact danger" style="height:26px;padding:0 8px" onclick="cancelActiveTransfer()">取消</button>
+            <button class="icon-btn" style="width:24px;height:24px" title="隐藏浮窗（后台继续）" onclick="closeOverlayX()">${ICONS.close}</button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (state.stage === 'done') {
+      const sec = Math.ceil(t.doneRemaining);
+      return `
+        <div class="var-c">
+          <div class="var-c-accent-edge done"></div>
+          <div class="var-c-main">
+            <div class="var-c-line1">
+              <div class="var-c-filename" title="${title}">${title}</div>
+            </div>
+            <div class="var-c-line2">
+              <span style="color:var(--success);font-weight:500">已接收</span>
+              <span class="mono">${formatBytes(t.totalBytes)}</span>
+              <span style="margin-left:auto">${state.hovered ? '已暂停' : `<span class="mono">${sec}s</span>`}</span>
+            </div>
+          </div>
+          <div class="var-c-actions">
+            ${t.fileCount === 1
+              ? `<button class="var-c-icon-action primary" title="打开文件" onclick="openReceivedFile()">${ICONS.openFile}</button>
+                 <button class="var-c-icon-action" title="打开文件夹并定位文件" onclick="revealReceivedFolder()">${ICONS.folder}</button>`
+              : `<button class="var-c-icon-action primary" title="打开文件夹并定位首个文件" onclick="revealReceivedFolder()">${ICONS.folder}</button>`}
+            <button class="icon-btn" style="width:22px;height:22px" title="关闭" onclick="closeOverlayX()">${ICONS.close}</button>
+          </div>
+        </div>
+      `;
+    }
+
+    const sec = Math.ceil(t.doneRemaining);
+    return `
+      <div class="var-c">
+        <div class="var-c-accent-edge fail"></div>
+        <div class="var-c-main">
+          <div class="var-c-line1">
+            <div class="var-c-filename" title="${title}">${title}</div>
+            <span class="var-c-metric mono">${sec}s</span>
+          </div>
+          <div class="var-c-line2" style="color:var(--danger)">${esc(t.failReason)}</div>
+        </div>
+        <div class="var-c-actions">
+          <button class="icon-btn" style="width:26px;height:26px" title="关闭" onclick="closeOverlayX()">${ICONS.close}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  // ==================== MAIN RENDER ====================
+  function renderOverlayOnly() {
+    const root = document.getElementById('overlayRoot');
+    if (!overlayVisible()) {
+      root.classList.add('hidden');
+      return;
+    }
+    const t = state.transfer;
+    const pct = t.totalBytes > 0 ? Math.min(99, Math.round((t.bytes / t.totalBytes) * 100)) : 0;
+    let html = '';
+    if (state.variant === 'A') html = renderVariantA(t, pct);
+    else if (state.variant === 'B') html = renderVariantB(t, pct);
+    else html = renderVariantC(t, pct);
+    root.innerHTML = html;
+    root.classList.remove('hidden');
+  }
+
+  function renderMainWindow() {
+    const win = document.getElementById('mainWindow');
+    win.classList.toggle('hidden-tray', !state.mainVisible);
+    document.getElementById('trayToggleBtn').classList.toggle('active', state.mainVisible);
+    document.getElementById('settingsBackdrop').classList.toggle('hidden', !state.settingsOpen);
+    document.getElementById('settingsBtn').classList.toggle('active', state.settingsOpen);
+
+    // Sync settings inputs
+    document.querySelectorAll('input[name="acceptMode"]').forEach(el => { el.checked = el.value === state.prefs.acceptMode; });
+    document.getElementById('setShowOverlay').checked = state.prefs.showOverlay;
+    document.getElementById('setAutoOpen').checked = state.prefs.autoOpenFolder;
+    document.querySelectorAll('input[name="themeMode"]').forEach(el => { el.checked = el.value === state.theme; });
+
+    // Hardware LED + status
+    const led = document.getElementById('hwLed');
+    const stText = document.getElementById('hwStatusText');
+    const busy = state.stage === 'ask' || state.stage === 'progress';
+    led.className = 'led-badge ' + (busy ? 'led-busy' : 'led-ready');
+    stText.textContent = state.stage === 'ask' ? '等待确认' : state.stage === 'progress' ? '传输中' : '就绪';
+
+    // Lock peers during ask or progress
+    document.querySelectorAll('.peer-card').forEach(c => c.classList.toggle('locked', busy));
+    document.getElementById('peersHint').textContent =
+      state.stage === 'ask' ? '有待确认的接收请求，处理后可再发送。'
+      : state.stage === 'progress' ? '传输进行中，完成后可再发送。'
+      : '将单个文件拖到苹果设备上即可发送。';
+
+    // Synced transfer / ask bar in main window
+    const bar = document.getElementById('mainTransferBar');
+    const t = state.transfer;
+    if (state.stage === 'ask') {
+      bar.className = 'main-transfer-bar ask-mode';
+      bar.innerHTML = `
+        <div class="mtb-row">
+          <span class="mtb-title">接收授权 ← ${esc(t.peer)}</span>
+          <span class="mono" style="font-size:11px;color:var(--text-muted)">${t.askRemaining}s</span>
+          <button class="btn-compact" style="height:22px;padding:0 8px" onclick="rejectReceive()">拒绝</button>
+          <button class="btn-compact primary" style="height:22px;padding:0 8px" onclick="acceptReceive()">接受</button>
+        </div>
+        <div class="mtb-file">${esc(displayTitle(t))} <span class="mono" style="color:var(--text-muted);font-size:11px;margin-left:4px">${formatBytes(t.totalBytes)}</span></div>
+      `;
+    } else if (state.stage === 'progress') {
+      const pct = t.totalBytes > 0 ? Math.min(99, Math.round((t.bytes / t.totalBytes) * 100)) : 0;
+      bar.className = 'main-transfer-bar';
+      bar.innerHTML = `
+        <div class="mtb-row">
+          <span class="mtb-title">接收 ← ${esc(t.peer)}</span>
+          <span style="font-size:11px;color:var(--text-muted)">正在接收</span>
+          <button class="btn-compact danger" style="height:22px;padding:0 8px" onclick="cancelActiveTransfer()">取消</button>
+        </div>
+        <div class="mtb-file">${esc(displayTitle(t))}</div>
+        <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+        <div class="mtb-stats mono">
+          <span>${formatBytes(t.bytes)}</span>
+          <span style="color:var(--text-muted)">/</span>
+          <span>${formatBytes(t.totalBytes)}</span>
+          <span style="margin-left:4px">${pct}%</span>
+          <span style="margin-left:auto">${formatBytes(t.rate)}/s</span>
+        </div>
+      `;
+    } else {
+      bar.className = 'main-transfer-bar hidden';
+      bar.innerHTML = '';
+    }
+
+    // Recent transfer history
+    document.getElementById('historyCount').textContent = state.history.length;
+    const list = document.getElementById('historyList');
+    if (state.history.length === 0) {
+      list.innerHTML = `<div style="padding:14px 12px;font-size:12px;color:var(--text-muted)">暂无传输记录</div>`;
+    } else {
+      list.innerHTML = state.history.map(item => {
+        const label = item.count > 1 ? `${item.name} 等 ${item.count} 个文件` : item.name;
+        const arrow = item.dir === 'send' ? '↑' : '↓';
+        const peer = (item.dir === 'send' ? '发往 ' : '来自 ') + item.peer;
+        const chip = item.status === 'cancelled' ? 'cancel' : item.status === 'failed' ? 'fail' : item.dir === 'send' ? 'tx-ok' : 'rx-ok';
+        const statusBadge = item.status === 'cancelled' ? `<span style="color:var(--warning)">已取消</span>` : '';
+        return `
+          <div class="history-row">
+            <div class="dir-chip ${chip}">${arrow}</div>
+            <div class="history-info">
+              <div class="history-name" title="${esc(label)}">${esc(label)}</div>
+              <div class="history-sub">
+                <span style="flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(peer)}</span>
+                ${statusBadge}
+              </div>
+            </div>
+            <div class="history-meta mono">
+              <div style="font-size:11.5px">${formatBytes(item.total)}</div>
+              <div style="font-size:11px;color:var(--text-muted)">${esc(item.time)}</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+  }
+
+  function renderConsoleAndSwitcher() {
+    const v = VARIANTS.find(item => item.key === state.variant) || VARIANTS[0];
+    document.getElementById('switcherKey').textContent = v.key;
+    document.getElementById('switcherName').textContent = v.name;
+
+    const stageLabels = {
+      idle: '隐藏（空闲）',
+      ask: `授权确认（剩余 ${state.transfer.askRemaining}s）`,
+      progress: state.overlayDismissedDuringProgress ? '后台接收（本次浮窗已手动隐藏）' : `传输进度（${Math.min(99, Math.round((state.transfer.bytes / Math.max(1, state.transfer.totalBytes)) * 100))}%）`,
+      done: `完成详情（剩余 ${Math.ceil(state.transfer.doneRemaining)}s${state.hovered ? ' · 悬停暂停' : ''}）`,
+      failed: `失败/取消提示（剩余 ${Math.ceil(state.transfer.doneRemaining)}s）`,
+    };
+
+    document.getElementById('stVariant').textContent = `${v.key} · ${v.name}`;
+    document.getElementById('stStage').textContent = stageLabels[state.stage] || state.stage;
+    document.getElementById('stConfig').textContent =
+      `${state.prefs.acceptMode === 'manual' ? '手动接受' : '自动接受'} / 浮窗${state.prefs.showOverlay ? '开' : '关'} / 自动开目录${state.prefs.autoOpenFolder ? '开' : '关'}`;
+    document.getElementById('stRule').textContent = describeActiveRule();
+
+    const qAccept = document.getElementById('quickAccept');
+    qAccept.textContent = state.prefs.acceptMode === 'manual' ? '接收：手动' : '接收：自动';
+    qAccept.classList.toggle('active', state.prefs.acceptMode === 'manual');
+
+    const qOverlay = document.getElementById('quickOverlay');
+    qOverlay.textContent = state.prefs.showOverlay ? '浮窗：开' : '浮窗：关';
+    qOverlay.classList.toggle('active', state.prefs.showOverlay);
+
+    const qAuto = document.getElementById('quickAutoOpen');
+    qAuto.textContent = state.prefs.autoOpenFolder ? '自动开目录：开' : '自动开目录：关';
+    qAuto.classList.toggle('active', state.prefs.autoOpenFolder);
+
+    document.getElementById('quickTheme').textContent = state.theme === 'light' ? '主题：浅色' : '主题：深色';
+    document.getElementById('quickMain').textContent = state.mainVisible ? '主窗口：显示' : '主窗口：托盘隐藏';
+  }
+
+  function render() {
+    renderMainWindow();
+    renderOverlayOnly();
+    renderConsoleAndSwitcher();
+  }
+
+  // Keyboard ← / → variant switching (UI.md)
+  document.addEventListener('keydown', (e) => {
+    const tag = (e.target && e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || (e.target && e.target.isContentEditable)) return;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      cycleVariant(-1);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      cycleVariant(1);
+    } else if (e.key === 'Escape' && state.settingsOpen) {
+      toggleSettings(false);
+    }
+  });
+
+  // Init
+  state.variant = readInitialVariant();
+  writeVariantToURL(state.variant);
+  render();
+</script>
+</body>
+</html>
