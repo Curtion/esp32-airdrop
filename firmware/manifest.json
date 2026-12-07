@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "version": "0.0.6",
+  "tag": "v0.0.6",
+  "chip": "esp32c5",
+  "publishedAt": "2026-12-07T15:46:02Z",
+  "releaseUrl": "https://github.com/Curtion/esp32-airdrop/releases/tag/v0.0.6",
+  "flashSettings": {
+    "flashMode": "dio",
+    "flashFreq": "80m",
+    "flashSize": "16MB"
+  },
+  "parts": [
+    {
+      "name": "bootloader",
+      "file": "bootloader.bin",
+      "offset": "0x2000",
+      "size": 22208,
+      "sha256": "235c1cffc987f6790ff67524e9478003434dabb8826f1e386da3c778f6919b3d"
+    },
+    {
+      "name": "partition-table",
+      "file": "partition-table.bin",
+      "offset": "0x8000",
+      "size": 3072,
+      "sha256": "73c0b5c3e5fcba3a151cc70c453c93dd5f4798899e7f2f8cca76da1f32ffc501"
+    },
+    {
+      "name": "app",
+      "file": "esp32-airdrop.bin",
+      "offset": "0x10000",
+      "size": 1366528,
+      "sha256": "83af108291c8d90ab00c00d65eb085efa7a41c3d844776e1c5302f9cd7511654"
+    }
+  ],
+  "host": {
+    "windowsAmd64Url": "https://github.com/Curtion/esp32-airdrop/releases/download/v0.0.6/esp32-airdrop.exe",
+    "fileName": "esp32-airdrop.exe",
+    "size": 15662592,
+    "sha256": "6f2ef758eeb393f6f36bfa52bab25948b8d939cac03ef21703f320df677c2a90"
+  }
+}
