@@ -29,7 +29,7 @@ func TestWindowVisualMatrix(t *testing.T) {
 	// Keep the process-wide raster worker pool outside each virtual clock.
 	previous := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(previous)
-	for _, state := range []string{"absent", "busy", "empty", "peers", "drag", "send", "receive", "authorization", "settings", "diagnostics"} {
+	for _, state := range []string{"absent", "busy", "empty", "peers", "drag", "send", "receive", "authorization", "update", "settings", "diagnostics"} {
 		t.Run(state, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) { captureWindowState(t, state) })
 		})
@@ -55,7 +55,7 @@ func captureWindowState(t *testing.T, state string) {
 		bridge.SetStats(stats)
 	}
 	dir := t.TempDir()
-	if state == "peers" || state == "drag" || state == "settings" {
+	if state == "peers" || state == "drag" || state == "update" || state == "settings" {
 		base := time.Date(2026, 12, 6, 9, 42, 0, 0, time.Local)
 		seedHistory(t, dir,
 			session.TransferRecord{ID: "v1", Direction: session.Receiving, Peer: wire.Peer{Name: "书房 Mac mini"}, Name: "工作台 照片.jpg", FileCount: 2, Paths: []string{"工作台 照片.jpg", "设备说明.pdf"}, Total: 3565158, Status: "success", Completed: base},
@@ -73,6 +73,17 @@ func captureWindowState(t *testing.T, state string) {
 	defer func() { stop(); <-done }()
 	synctest.Wait()
 	main := desktop.New(c)
+	var updater *desktop.Updater
+	if state == "update" {
+		updater = desktop.NewUpdater(&fakeUpdateService{
+			version: "0.1.0",
+			checkFn: func(_ context.Context, _ int) (desktop.ReleaseUpdate, error) {
+				return &fakeRelease{version: "0.2.0"}, nil
+			},
+		})
+		main.SetUpdater(updater)
+		main.OpenURL = func(string) error { return nil }
+	}
 	desktop.NewResident(main, &residentShell{}).Start()
 	tt := newWindowTester(main, 460, 680)
 	sizes := []image.Point{{X: 460, Y: 680}, {X: 360, Y: 440}}
@@ -100,11 +111,16 @@ func captureWindowState(t *testing.T, state string) {
 		case "authorization":
 			emitAsk(t, bridge, 0x80000001, wire.ReceiveAsk{MAC: [6]byte{2, 3, 4, 5, 6, 7}, Sender: "书房 Mac mini", Name: "十二月设备测量记录与对照数据.pdf", FileCount: 2, Total: 1680000})
 			waitText(t, c, tt, "等待确认", "拒绝", "接受")
+		case "update":
+			updater.Check(false)
+			synctest.Wait()
+			tt.syncFrame()
+			waitText(t, c, tt, "发现新版本 v0.2.0", "更新说明", "更新并重启")
 		case "settings":
 			if err := tt.Click("设置"); err != nil {
 				t.Fatal(err)
 			}
-			waitText(t, c, tt, "默认保存目录", "外观主题", "完成")
+			waitText(t, c, tt, "默认保存目录", "外观主题", "软件更新", "检查更新", "完成")
 		case "diagnostics":
 			sizes = []image.Point{{X: 760, Y: 540}, {X: 680, Y: 460}}
 			c.SetDiagnosticsOpen(true)
@@ -189,10 +205,12 @@ func renderWindowState(t *testing.T, tt *windowTester, state, theme string, size
 	if want := image.Pt(int(float32(size.X)*scale), int(float32(size.Y)*scale)); bitmap.Bounds().Size() != want {
 		t.Fatalf("%s at %g×: got %v, want %v", state, scale, bitmap.Bounds().Size(), want)
 	}
-	if state == "authorization" || state == "settings" {
+	if state == "authorization" || state == "update" || state == "settings" {
 		labels := []string{"拒绝", "接受"}
-		if state == "settings" {
-			labels = []string{"开机自启动", "选择目录", "手动接受", "自动接受", "显示接收浮窗", "接收完成后自动打开文件夹", "跟随系统", "浅色", "深色", "完成"}
+		if state == "update" {
+			labels = []string{"发现新版本 v0.2.0", "更新说明", "更新并重启", "收起更新提示"}
+		} else if state == "settings" {
+			labels = []string{"开机自启动", "选择目录", "手动接受", "自动接受", "显示接收浮窗", "接收完成后自动打开文件夹", "跟随系统", "浅色", "深色", "软件更新", "检查更新", "完成"}
 		}
 		for _, label := range labels {
 			b, ok := tt.Find(label)

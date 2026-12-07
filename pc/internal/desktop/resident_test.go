@@ -26,8 +26,8 @@ type residentShell struct {
 	overlay                                    *desktop.ReceiveOverlay
 	overlayVisible                             bool
 	overlayVisits                              []bool
-	loginLaunch, login, visible, focused, quit bool
-	tray                                       desktop.TrayState
+	loginLaunch, login, visible, focused, quit, relaunch bool
+	tray                                                 desktop.TrayState
 }
 
 func (s *residentShell) WasOpenedAtLogin() bool { return s.loginLaunch }
@@ -52,6 +52,7 @@ func (s *residentShell) HideReceiveOverlay() {
 func (s *residentShell) RevealPath(path string)           { s.reveals = append(s.reveals, path) }
 func (s *residentShell) SyncTray(state desktop.TrayState) { s.tray = state }
 func (s *residentShell) Quit()                            { s.quit = true }
+func (s *residentShell) Relaunch()                        { s.relaunch = true }
 
 func TestLoginLaunchKeepsSessionHiddenAndTrayQuitWaitsForConfirmedAbort(t *testing.T) {
 	ports := simulator.New()

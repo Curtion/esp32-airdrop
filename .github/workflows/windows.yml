@@ -17,6 +17,9 @@ on:
       version:
         type: string
         required: true
+    secrets:
+      MYGO_UPDATER_PRIVATE_KEY:
+        required: true
 
 permissions:
   contents: read
@@ -42,22 +45,47 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go install "github.com/egoist/mygo/cmd/mygo@$mygoVersion"
       - run: go test ./...
-      - name: Build the portable Windows executable
+      - name: Build the portable Windows executable and signed updates
         env:
           VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: |
+          if ($env:VERSION -and -not $env:MYGO_UPDATER_PRIVATE_KEY) {
+            throw 'Release builds require secrets.MYGO_UPDATER_PRIVATE_KEY.'
+          }
           $versionArgs = if ($env:VERSION) { '-version', $env:VERSION }
           mygo build -platform windows/amd64 -skip-installer @versionArgs
-      - name: Name the release asset
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Stage and validate release host assets
         if: inputs.version != ''
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          Rename-Item -LiteralPath ../build/pc-host/windows-amd64/esp32-airdrop.exe -NewName "esp32-airdrop-windows-amd64-v$env:VERSION.exe"
+          $built = '../build/pc-host/windows-amd64'
+          $stage = '../build/pc-host/release-assets'
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          $exe = Join-Path $built 'esp32-airdrop.exe'
+          $archive = Join-Path $built "esp32-airdrop-$env:VERSION-windows-amd64.tar.gz"
+          $manifest = Join-Path $built 'update-windows-amd64.json'
+          foreach ($required in @($exe, $archive, $manifest)) {
+            if (-not (Test-Path -LiteralPath $required) -or (Get-Item -LiteralPath $required).Length -le 0) {
+              throw "Missing or empty release host asset: $required"
+            }
+          }
+          $parsed = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+          if ($parsed.version -ne $env:VERSION -or -not $parsed.signature -or -not $parsed.url) {
+            throw "Invalid update manifest in $manifest"
+          }
+          Copy-Item -LiteralPath $exe, $archive, $manifest -Destination $stage
+          Get-ChildItem -LiteralPath $built -Filter "esp32-airdrop-*-to-$env:VERSION-windows-amd64.delta" -File | ForEach-Object {
+            if ($_.Length -le 0) { throw "Empty delta update asset: $($_.FullName)" }
+            Copy-Item -LiteralPath $_.FullName -Destination $stage
+          }
       - uses: actions/upload-artifact@v7
         if: inputs.version != ''
         with:
           name: windows-host
-          path: build/pc-host/windows-amd64/esp32-airdrop-windows-amd64-v${{ inputs.version }}.exe
+          path: build/pc-host/release-assets/*
           if-no-files-found: error
           overwrite: true

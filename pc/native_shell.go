@@ -1,7 +1,11 @@
 package main
 
 import (
+	"context"
 	_ "embed"
+	"errors"
+	"os"
+	"path/filepath"
 
 	"github.com/Curtion/esp32-airdrop/pc/internal/desktop"
 	"github.com/egoist/mygo"
@@ -78,7 +82,45 @@ func (*nativeShell) WasOpenedAtLogin() bool      { return mygo.App.WasOpenedAtLo
 func (*nativeShell) OpenAtLogin() bool           { return mygo.App.OpenAtLogin() }
 func (*nativeShell) SetOpenAtLogin(v bool) error { return mygo.App.SetOpenAtLogin(v) }
 
-func (s *nativeShell) Quit() { s.exiting = true; mygo.App.Quit() }
+func (s *nativeShell) Quit()     { s.exiting = true; mygo.App.Quit() }
+func (s *nativeShell) Relaunch() { s.exiting = true; mygo.App.Relaunch() }
+
+type nativeUpdater struct{}
+
+func (nativeUpdater) CurrentVersion() string { return mygo.App.Version() }
+
+func (nativeUpdater) CheckAvailability() error {
+	if mygo.IsDev() || mygo.App.Version() == "" {
+		return errors.New("开发构建不支持自动更新")
+	}
+	if exe, err := os.Executable(); err == nil {
+		if real, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = real
+		}
+		if err := desktop.ValidatePortableExecutable(exe); err != nil {
+			return err
+		}
+	}
+	if !mygo.Updater.Enabled() {
+		return errors.New("当前目录不可写，无法原地更新")
+	}
+	return nil
+}
+
+func (nativeUpdater) Check(ctx context.Context) (desktop.ReleaseUpdate, error) {
+	up, err := mygo.Updater.Check(ctx)
+	if err != nil || up == nil {
+		return nil, err
+	}
+	return nativeReleaseUpdate{up}, nil
+}
+
+type nativeReleaseUpdate struct{ up *mygo.Update }
+
+func (u nativeReleaseUpdate) Version() string { return u.up.Version }
+func (u nativeReleaseUpdate) Install(ctx context.Context, progress func(downloaded, total int64)) error {
+	return u.up.Install(ctx, progress)
+}
 func (s *nativeShell) SyncTray(state desktop.TrayState) {
 	item := func(label string, action func()) *mygo.MenuItem {
 		return &mygo.MenuItem{Label: label, Click: func(*mygo.MenuItem, *mygo.Window) { action() }}

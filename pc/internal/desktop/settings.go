@@ -61,6 +61,8 @@ func (s *Screen) settingsDialog() {
 				ui.Radio(mode, "dark", "深色").OnChange(update)
 			}).Label("外观主题").Style(style.Direction(style.Horizontal), style.Gap(10))
 		})
+		ui.Divider()
+		s.updateSettingsSection()
 		alert(func() string { return s.state.Get().PreferenceError })
 		compactActionButton("完成", true, false).Style(style.AlignSelf(style.End)).OnClick(func() { s.settingsOpen.Set(false) })
 	})

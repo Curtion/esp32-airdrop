@@ -25,12 +25,23 @@ func main() {
 		log.Fatal(err)
 	}
 	controller := session.New(serial.System{}, filepath.Join(config, "esp32-airdrop"))
+	updater := desktop.NewUpdater(nativeUpdater{})
 	screen := desktop.New(controller)
+	screen.SetUpdater(updater)
+	screen.OpenURL = mygo.Shell.OpenExternal
 	diagnostics := &diagnosticsWindow{controller: controller}
 	screen.OpenDiagnostics = diagnostics.show
 	ctx, cancel := context.WithCancel(context.Background())
 	var workers sync.WaitGroup
-	stop := func() { cancel(); workers.Wait() }
+	var offResume func()
+	stop := func() {
+		if offResume != nil {
+			offResume()
+			offResume = nil
+		}
+		cancel()
+		workers.Wait()
+	}
 	var resident *desktop.Resident
 	activate := false
 	mygo.App.OnSecondInstance(func([]string, string) {
@@ -73,8 +84,19 @@ func main() {
 			resident.Show()
 		}
 		workers.Go(func() { controller.Run(ctx) })
+		workers.Go(func() { updater.Run(ctx) })
+		offResume = mygo.Power.OnResume(updater.NotifyResume)
 		workers.Go(func() {
 			var pending atomic.Bool
+			schedule := func() {
+				if pending.CompareAndSwap(false, true) {
+					w.Update(func() {
+						pending.Store(false)
+						resident.Sync()
+						diagnostics.invalidate()
+					})
+				}
+			}
 			for {
 				select {
 				case <-ctx.Done():
@@ -82,13 +104,9 @@ func main() {
 				case <-controller.LogChanges():
 					diagnostics.invalidate()
 				case <-controller.Changes():
-					if pending.CompareAndSwap(false, true) {
-						w.Update(func() {
-							pending.Store(false)
-							resident.Sync()
-							diagnostics.invalidate()
-						})
-					}
+					schedule()
+				case <-updater.Changes():
+					schedule()
 				}
 			}
 		})

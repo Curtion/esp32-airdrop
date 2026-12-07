@@ -15,7 +15,7 @@ afterEach(() => vi.unstubAllGlobals())
 const root = mkdtempSync(join(tmpdir(), 'esp32-airdrop-contract-'))
 const directory = join(root, 'dist', 'firmware')
 const zipName = 'esp32-airdrop-firmware-v0.1.4.zip'
-const hostName = 'esp32-airdrop-windows-amd64-v0.1.4.exe'
+const hostName = 'esp32-airdrop.exe'
 const hostUrl = 'https://github.com/Curtion/esp32-airdrop/releases/download/v0.1.4/' + hostName
 const expected = {
   flashSettings: { flashMode: 'dio', flashFreq: '80m', flashSize: '16MB' },

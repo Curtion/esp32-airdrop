@@ -173,6 +173,7 @@ type command struct {
 	clearHistory          bool
 	generation            uint64
 	quit                  bool
+	onlyIdle              bool
 	dismissMessage        bool
 	send                  *sendRequest
 	action                Phase
@@ -221,6 +222,12 @@ func (c *Controller) CloseSession(confirmed *Transfer, quit bool) {
 		cmd.confirmedID, cmd.generation = confirmed.ID, confirmed.Generation
 	}
 	c.commands <- cmd
+}
+
+// CloseSessionIfIdle releases the port and marks QuitReady only when no
+// transfer or receive authorization is in progress.
+func (c *Controller) CloseSessionIfIdle() {
+	c.commands <- command{action: Disconnected, quit: true, onlyIdle: true}
 }
 func (c *Controller) ChangeSaveDir(path string) {
 	if path != "" {

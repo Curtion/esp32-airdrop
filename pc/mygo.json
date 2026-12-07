@@ -3,6 +3,10 @@
   "identifier": "io.github.curtion.esp32-airdrop",
   "icon": "assets/app.png",
   "out": "../build/pc-host",
+  "updates": {
+    "publicKey": "LxWP+4z+IE+C6x7Svpgz8PhTV66Vh26k2VSXQ5BjTTo=",
+    "github": "Curtion/esp32-airdrop"
+  },
   "windows": {
     "displayName": "隔空投送"
   }

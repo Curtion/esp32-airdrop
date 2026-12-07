@@ -14,6 +14,7 @@ type ResidentShell interface {
 	HideReceiveOverlay()
 	SyncTray(TrayState)
 	Quit()
+	Relaunch()
 }
 
 type TrayState struct {
@@ -31,6 +32,7 @@ type Resident struct {
 	login          bool
 	loginError     string
 	quitting       bool
+	relaunch       bool
 	tray           TrayState
 }
 
@@ -67,14 +69,25 @@ func (r *Resident) Sync() {
 		}
 	}
 	r.overlay.sync(state, outcomes)
+	if r.screen.updater != nil && r.screen.updater.TakeAutoRelaunch() && !state.TransferBusy() {
+		r.RequestRelaunch()
+	}
 	if state.QuitReady && !r.quitting {
 		r.quitting = true
-		r.shell.Quit()
+		if r.relaunch {
+			r.shell.Relaunch()
+		} else {
+			r.shell.Quit()
+		}
 		return
 	}
 	if state.QuitRejections != r.quitRejections {
 		r.quitRejections = state.QuitRejections
-		r.RequestQuit()
+		if r.relaunch {
+			r.relaunch = false
+		} else {
+			r.RequestQuit()
+		}
 	}
 	tray := TrayState{Connection: "连接桥接器", Login: r.login}
 	if state.Phase == session.Connected {
@@ -125,6 +138,7 @@ func (r *Resident) RequestQuit() {
 	if r.quitting {
 		return
 	}
+	r.relaunch = false
 	s := r.screen
 	if a := s.controller.Snapshot().Active; a != nil {
 		s.settingsOpen.Set(false)
@@ -135,4 +149,17 @@ func (r *Resident) RequestQuit() {
 		return
 	}
 	s.controller.CloseSession(nil, true)
+}
+
+// RequestRelaunch gracefully closes the USB session and restarts into the
+// installed update, refusing to interrupt an active transfer or authorization.
+func (r *Resident) RequestRelaunch() {
+	if r.quitting {
+		return
+	}
+	if r.screen.controller.Snapshot().TransferBusy() {
+		return
+	}
+	r.relaunch = true
+	r.screen.controller.CloseSessionIfIdle()
 }

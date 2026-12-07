@@ -74,7 +74,7 @@ class PackageFirmwareTests(unittest.TestCase):
             self.assertEqual({name: archive.read(name) for name in archive.namelist()}, expected)
 
     def test_host_download_metadata_describes_release_executable(self):
-        host = self.base / "esp32-airdrop-windows-amd64-v0.2.0.exe"
+        host = self.base / "esp32-airdrop.exe"
         host.write_bytes(b"hello")
         url = RELEASE.replace("/tag/", "/download/") + "/" + host.name
         self.package("--host-file", host, "--host-url", url)

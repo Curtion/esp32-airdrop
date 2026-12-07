@@ -67,6 +67,8 @@ jobs:
     with:
       commit: ${{ needs.tag.outputs.commit }}
       version: ${{ needs.tag.outputs.version }}
+    secrets:
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
 
   publish:
     needs: [tag, firmware, windows]
@@ -79,6 +81,7 @@ jobs:
       queue: max
     env:
       TAG: ${{ needs.tag.outputs.tag }}
+      VERSION: ${{ needs.tag.outputs.version }}
       COMMIT: ${{ needs.tag.outputs.commit }}
       PRERELEASE: ${{ needs.tag.outputs.prerelease }}
       SYNC_FIRMWARE: ${{ needs.tag.outputs.sync_firmware }}
@@ -97,27 +100,54 @@ jobs:
           path: assets
       - name: Package the partitions and matching Windows host
         run: |
-          host="esp32-airdrop-windows-amd64-$TAG.exe"
+          host="esp32-airdrop.exe"
           releases="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases"
           python tools/package_firmware.py --build-dir build --output-dir assets \
             --tag "$TAG" --published-at "$(date -u +%FT%TZ)" --release-url "$releases/tag/$TAG" \
             --host-file "assets/$host" --host-url "$releases/download/$TAG/$host"
-      - name: Upload both assets before publishing
+      - name: Upload all assets before publishing
         run: |
           git fetch --no-tags --depth=1 origin "refs/tags/$TAG"
           test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$COMMIT"
           firmware="esp32-airdrop-firmware-$TAG.zip"
-          host="esp32-airdrop-windows-amd64-$TAG.exe"
+          host="esp32-airdrop.exe"
+          archive="esp32-airdrop-$VERSION-windows-amd64.tar.gz"
+          manifest="update-windows-amd64.json"
+          releases="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases"
+          shopt -s nullglob
+          deltas=(assets/esp32-airdrop-*-to-"$VERSION"-windows-amd64.delta)
+          shopt -u nullglob
+          expected=("$firmware" "$host" "$archive" "$manifest")
+          delta_names=()
+          for delta in "${deltas[@]}"; do
+            name=$(basename "$delta")
+            expected+=("$name")
+            delta_names+=("$name")
+          done
+          delta_json=$(printf '%s\n' "${delta_names[@]}" | jq -R 'select(length > 0)' | jq -s 'sort')
+          jq -e \
+            --arg version "$VERSION" \
+            --arg releases "$releases" \
+            --arg tag "$TAG" \
+            --arg archive "$archive" \
+            --argjson deltas "$delta_json" \
+            '.version == $version
+             and .url == ($releases + "/download/" + ($tag | @uri) + "/" + ($archive | @uri))
+             and (.signature | length > 0)
+             and (([(.deltas // [])[].url | split("/")[-1]] | sort) == ($deltas | map(@uri) | sort))' \
+            "assets/$manifest" > /dev/null
           if ! draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
             gh release create "$TAG" --verify-tag --generate-notes --draft --prerelease="$PRERELEASE"
             draft=true
           fi
           if [[ "$draft" == true ]]; then
-            gh release upload "$TAG" "assets/$firmware" "assets/$host" --clobber
+            gh release upload "$TAG" "assets/$firmware" "assets/$host" "assets/$archive" "${deltas[@]}" --clobber
+            gh release upload "$TAG" "assets/$manifest" --clobber
           fi
+          expected_json=$(printf '%s\n' "${expected[@]}" | jq -R . | jq -s 'sort')
           gh release view "$TAG" --json assets | jq -e \
-            --arg zip "$firmware" --arg exe "$host" \
-            '([.assets[].name] | sort == ([$zip, $exe] | sort))
+            --argjson expected "$expected_json" \
+            '([.assets[].name] | sort == $expected)
              and all(.assets[]; .size > 0 and .state == "uploaded")'
           if [[ "$draft" == true ]]; then
             flags=(--draft=false --prerelease="$PRERELEASE")

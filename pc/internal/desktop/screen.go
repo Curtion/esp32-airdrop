@@ -13,14 +13,17 @@ import (
 // Screen binds the native window to snapshots published on its UI thread.
 type Screen struct {
 	OpenDiagnostics func()
+	OpenURL         func(string) error
 	Files           FileShell
 
 	controller  *session.Controller
 	resident    *Resident
+	updater     *Updater
 	light, dark *ui.Theme
 	peerUI      peerFeedback
 
 	state              *ui.Signal[session.Snapshot]
+	update             *ui.Signal[UpdateSnapshot]
 	history            *ui.Signal[session.History]
 	settingsOpen       *ui.Signal[bool]
 	confirmDisconnect  *ui.Signal[bool]
@@ -43,6 +46,7 @@ func New(controller *session.Controller) *Screen {
 	return &Screen{
 		controller:         controller,
 		state:              ui.NewSignalFunc(state, sameValue[session.Snapshot]),
+		update:             ui.NewSignalFunc(UpdateSnapshot{Phase: UpdateUnavailable, Message: "开发构建不支持自动更新"}, sameValue[UpdateSnapshot]),
 		history:            ui.NewSignalFunc(controller.History(), sameValue[session.History]),
 		settingsOpen:       ui.NewSignal(false),
 		confirmDisconnect:  ui.NewSignal(false),
@@ -60,11 +64,22 @@ func New(controller *session.Controller) *Screen {
 	}
 }
 
+// SetUpdater binds the self-update controller before the window starts rendering.
+func (s *Screen) SetUpdater(u *Updater) {
+	s.updater = u
+	if u != nil {
+		s.update.Set(u.Snapshot())
+	}
+}
+
 // Sync publishes a controller update. Native callbacks and test hosts call it on the UI thread.
 func (s *Screen) Sync() { s.sync(s.controller.Snapshot()) }
 
 func (s *Screen) sync(state session.Snapshot) {
 	s.state.Set(state)
+	if s.updater != nil {
+		s.update.Set(s.updater.Snapshot())
+	}
 	// Editing controls also return to the committed value when persistence fails.
 	s.themeChoice.Set(state.Theme)
 	s.receiveMode.Set(state.ReceiveMode)
@@ -87,6 +102,7 @@ func (s *Screen) View() {
 	connected := func() bool { return state().Phase == session.Connected }
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background)).Children(func() {
 		s.header(c)
+		s.updateBanner()
 		s.receiveAuthorizationBar(c)
 		s.noticeBar()
 		ui.Show(func() bool {

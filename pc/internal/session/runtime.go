@@ -274,6 +274,11 @@ func (r *runtime) act(cmd command) {
 	}
 	switch cmd.action {
 	case Disconnected:
+		if cmd.onlyIdle && r.s.TransferBusy() {
+			r.quitRejections++
+			r.publish(r.s)
+			return
+		}
 		if a := r.s.Active; a != nil && (a.ID != cmd.confirmedID || cmd.generation != 0 && a.Generation != cmd.generation) {
 			if cmd.quit {
 				r.quitRejections++
