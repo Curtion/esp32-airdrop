@@ -193,7 +193,8 @@ std::optional<Action> decode_action(View frame, const Mac &local) {
 }
 
 size_t encode_action(const Advertisement &ad, Buffer out) {
-    if (out.size() < 40 || (ad.kind != ActionKind::psf && ad.kind != ActionKind::mif)) return 0;
+    if (out.size() < 40 || (ad.kind != ActionKind::psf && ad.kind != ActionKind::mif) ||
+        channel_opclass(ad.channel) == 0) return 0;
     write_header(out, 0xd0, broadcast, ad.source, ad.sequence);
     put(out, 24, vendor_action);
     out[30] = uint8_t(ad.kind);
@@ -210,9 +211,7 @@ size_t encode_action(const Advertisement &ad, Buffer out) {
         schedule[6 + 2 * i] = ch;
         schedule[7 + 2 * i] = opclass;
     }
-    // Advertise supported social channels (ch 6 | 44 | 149; ch 149 absent in JP)
-    // independently of whether non-social infra channels occupy the active slots.
-    const uint8_t channel_mask = ad.country == std::array{'J', 'P'} ? uint8_t{0x03} : uint8_t{0x07};
+    const uint8_t channel_mask = ad.social_mask & all_social_channels;
 
     std::array<uint8_t, 73> sync{};
     const uint16_t next_aw = uint16_t(ad.clock.aw_counter + 1);

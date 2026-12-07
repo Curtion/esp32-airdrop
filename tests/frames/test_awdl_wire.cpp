@@ -161,18 +161,31 @@ void broadcasts_psf_and_mif_with_coherent_clock_election_and_channel_map() {
     assert(sched.size() >= 38 && std::ranges::equal(sched.subspan(6, 32), expected_pairs));
     auto parsed = decode_action(non_social, apple);
     assert(parsed && parsed->channels == ad.channels);
-    // Social channel map stays 0x07 even when channel 44 is replaced by 48 in active slots.
+    // Social channel map reflects Advertisement::social_mask even when 44 is replaced by 48,
+    // and drops ch 149 bit when caller omits it (e.g. regulatory restriction).
     ad.channels = {149, 149, 149, 149, 149, 149, 48, 48, 6, 149, 149, 149, 149, 149, 48, 48};
     const auto active48_len = encode_action(ad, output);
     assert(active48_len > 40);
-    assert(find_tlv(std::span(output).first(active48_len), 12)[5] == 7);
-    // DFS channels (52-64, 100-144) and out-of-range channels are rejected.
+    assert(find_tlv(std::span(output).first(active48_len), 12)[5] == all_social_channels);
+    ad.social_mask = social_channel_6 | social_channel_44;
+    const auto no149_len = encode_action(ad, output);
+    assert(no149_len > 40);
+    assert(find_tlv(std::span(output).first(no149_len), 12)[5] == (social_channel_6 | social_channel_44));
+    ad.social_mask = all_social_channels;
+    // DFS channels (52-64, 100-144) and out-of-range channels are rejected in both schedule and ad.channel.
     for (uint8_t forbidden : {uint8_t{14}, uint8_t{37}, uint8_t{52}, uint8_t{64},
                               uint8_t{100}, uint8_t{144}, uint8_t{169}, uint8_t{255}}) {
+        ad.channel = 48;
         ad.channels.fill(149);
         ad.channels[6] = forbidden;
         assert(encode_action(ad, output) == 0);
+        ad.channels.fill(149);
+        ad.channel = forbidden;
+        assert(encode_action(ad, output) == 0);
     }
+    ad.channel = 0;
+    ad.channels.fill(149);
+    assert(encode_action(ad, output) == 0);
 }
 
 // Independent 802.11 non-QoS AWDL fixture, carrying a 48-byte IPv6 echo request.

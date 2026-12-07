@@ -243,23 +243,26 @@ void maintain_peers(int64_t now) {
     peers_dirty = true;
 }
 
-void update_channel(uint8_t target, int64_t now) {
-    if (!target || (radio_valid && channel == target) || outstanding.load() || now < retry_us) return;
+bool update_channel(uint8_t target, int64_t now) {
+    if (!target || (radio_valid && channel == target) || outstanding.load() || now < retry_us) return false;
     const auto result = esp_wifi_set_channel(target, WIFI_SECOND_CHAN_NONE);
     const auto finished = esp_timer_get_time();
     if (result == ESP_OK) {
         radio_valid = true;
         channel = target;
         ready_us = finished + guard_us;
-    } else if (result == ESP_ERR_INVALID_ARG) {
+        return false;
+    }
+    if (result == ESP_ERR_INVALID_ARG) {
         allowed_channels.disallow(target);
         peers_dirty = true;
         AD_LOGW(LogModule::awdl, "Channel %u rejected (%s), disabling", target, esp_err_to_name(result));
-    } else {
-        radio_valid = false;
-        retry_us = finished + 100'000;
-        AD_LOGW(LogModule::awdl, "Channel %u: %s", target, esp_err_to_name(result));
+        return true;
     }
+    radio_valid = false;
+    retry_us = finished + 100'000;
+    AD_LOGW(LogModule::awdl, "Channel %u: %s", target, esp_err_to_name(result));
+    return false;
 }
 
 void radio_step() {
@@ -314,9 +317,14 @@ void radio_step() {
         cached_dest_mac = sched_mac;
         peers_dirty = false;
     }
+    auto window = radio_window(clock, cached_channels, sched_dest, now, pipeline_depth, allowed_channels);
+    if (update_channel(window.channel, now)) {
+        cached_channels = local_channels(clock, sync, sched_dest, now, fill_idle, allowed_channels);
+        peers_dirty = false;
+        window = radio_window(clock, cached_channels, sched_dest, now, pipeline_depth, allowed_channels);
+        update_channel(window.channel, now);
+    }
     const Channels& channels = cached_channels;
-    const auto window = radio_window(clock, channels, sched_dest, now, pipeline_depth, allowed_channels);
-    update_channel(window.channel, now);
     stats_channel_sync.store(channel | (sync ? 0x100u : 0u));
 
     auto arm_timer = [&](int64_t cur_now) {
@@ -361,7 +369,7 @@ void radio_step() {
         }
         Advertisement ad{advertisements % 5 == 0 ? ActionKind::mif : ActionKind::psf,
                          self, clock.at(now), channels, election, static_cast<uint32_t>(now),
-                         sequence, channel, {country[0], country[1]}};
+                         sequence, channel, {country[0], country[1]}, allowed_channels.social_mask()};
         const auto length = encode_action(ad, ad_frame);
         if (submit(std::span(ad_frame).first(length))) {
             ++advertisements;

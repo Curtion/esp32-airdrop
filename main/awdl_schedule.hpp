@@ -15,31 +15,31 @@ constexpr int64_t peer_lifetime_us = 8'000'000;
 constexpr uint32_t local_metric = 80;
 
 struct AllowedChannels {
-    uint16_t band_2g{0x1fff};  // bits 0..12 -> channels 1..13
-    uint16_t band_5g{0x01ff};  // bits 0..3 -> 36,40,44,48; bits 4..8 -> 149,153,157,161,165
+    uint32_t mask{(uint32_t{1} << 22) - 1u};  // bits match non_dfs_channel_index()
 
     constexpr bool contains(uint8_t ch) const {
-        if (ch >= 1 && ch <= 13) return (band_2g & (1u << (ch - 1))) != 0;
-        if (ch >= 36 && ch <= 48 && (ch - 36) % 4 == 0) return (band_5g & (1u << ((ch - 36) / 4))) != 0;
-        if (ch >= 149 && ch <= 165 && (ch - 149) % 4 == 0) return (band_5g & (1u << (4 + (ch - 149) / 4))) != 0;
-        return false;
+        const int idx = non_dfs_channel_index(ch);
+        return idx >= 0 && (mask & (uint32_t{1} << idx)) != 0;
     }
 
     constexpr void disallow(uint8_t ch) {
-        if (ch >= 1 && ch <= 13) band_2g &= static_cast<uint16_t>(~(1u << (ch - 1)));
-        else if (ch >= 36 && ch <= 48 && (ch - 36) % 4 == 0)
-            band_5g &= static_cast<uint16_t>(~(1u << ((ch - 36) / 4)));
-        else if (ch >= 149 && ch <= 165 && (ch - 149) % 4 == 0)
-            band_5g &= static_cast<uint16_t>(~(1u << (4 + (ch - 149) / 4)));
+        const int idx = non_dfs_channel_index(ch);
+        if (idx >= 0) mask &= ~(uint32_t{1} << idx);
     }
 
     constexpr void limit_2g(uint8_t first, uint8_t count) {
-        uint16_t mask = 0;
-        for (uint8_t i = 0; i < count; ++i) {
-            const uint8_t ch = static_cast<uint8_t>(first + i);
-            if (ch >= 1 && ch <= 13) mask |= static_cast<uint16_t>(1u << (ch - 1));
+        uint32_t keep = mask & ~uint32_t{0x1fffu};
+        for (unsigned i = 0; i < count; ++i) {
+            const unsigned ch = unsigned{first} + i;
+            if (ch >= 1 && ch <= 13) keep |= mask & (uint32_t{1} << (ch - 1));
         }
-        band_2g &= mask;
+        mask = keep;
+    }
+
+    constexpr uint8_t social_mask() const {
+        return static_cast<uint8_t>((contains(6) ? social_channel_6 : 0) |
+                                    (contains(44) ? social_channel_44 : 0) |
+                                    (contains(149) ? social_channel_149 : 0));
     }
 };
 

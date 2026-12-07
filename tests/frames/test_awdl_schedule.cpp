@@ -99,7 +99,14 @@ int main() {
     // Country 2.4 GHz bounds and runtime channel disallowing filter schedules and discovery fallback.
     AllowedChannels us{};
     us.limit_2g(1, 11);
-    if (!us.contains(11) || us.contains(12) || us.contains(13)) return EXIT_FAILURE;
+    if (!us.contains(11) || us.contains(12) || us.contains(13) || us.social_mask() != all_social_channels)
+        return EXIT_FAILURE;
+    AllowedChannels ch14_check{};
+    ch14_check.limit_2g(1, 14);
+    if (!ch14_check.contains(13) || ch14_check.contains(14)) return EXIT_FAILURE;
+    AllowedChannels wrap_check{};
+    wrap_check.limit_2g(250, 10);
+    if (wrap_check.contains(1) || wrap_check.contains(6) || !wrap_check.contains(44)) return EXIT_FAILURE;
     phone.channels.fill(0);
     phone.channels[0] = 11;
     phone.channels[1] = 13;
@@ -108,9 +115,19 @@ int main() {
 
     AllowedChannels no149{};
     no149.disallow(149);
-    if (no149.contains(149)) return EXIT_FAILURE;
+    if (no149.contains(149) || no149.social_mask() != (social_channel_6 | social_channel_44))
+        return EXIT_FAILURE;
     // When discovery_channel(now - origin) would pick 149, fallback degrades to 44.
     if (local_channels(own, nullptr, nullptr, now, true, no149)[own.slot(now)] != 44)
+        return EXIT_FAILURE;
+    // Disallowing 44 (and 6) degrades fallback cleanly to 6 then 0 and updates social_mask.
+    no149.disallow(44);
+    if (no149.contains(44) || no149.social_mask() != social_channel_6) return EXIT_FAILURE;
+    if (local_channels(own, nullptr, nullptr, now, true, no149)[own.slot(now)] != 6)
+        return EXIT_FAILURE;
+    no149.disallow(6);
+    if (no149.contains(6) || no149.social_mask() != 0) return EXIT_FAILURE;
+    if (local_channels(own, nullptr, nullptr, now, true, no149)[own.slot(now)] != 0)
         return EXIT_FAILURE;
     phone.channels.fill(149);
     if (phone.clock.multicast_slot(phone.channels, phone.clock.origin_us + eaw_us / 2, no149))

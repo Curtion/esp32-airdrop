@@ -37,6 +37,11 @@ struct Action {
     std::optional<Version> version;
 };
 
+constexpr uint8_t social_channel_6 = 1u << 0;
+constexpr uint8_t social_channel_44 = 1u << 1;
+constexpr uint8_t social_channel_149 = 1u << 2;
+constexpr uint8_t all_social_channels = social_channel_6 | social_channel_44 | social_channel_149;
+
 struct Advertisement {
     ActionKind kind;
     Mac source;
@@ -47,15 +52,25 @@ struct Advertisement {
     uint16_t sequence;
     uint8_t channel;
     std::array<char, 2> country{'U', 'S'};
+    uint8_t social_mask{all_social_channels};
 };
 
-// Non-DFS 20 MHz IEEE 802.11 global operating class for channels safe for raw AWDL TX.
+// Compact bit index [0..21] for the 22 non-DFS 20 MHz channels safe for raw AWDL TX.
 // Excludes DFS bands (52-64, 100-144) because ESP32-C5 lacks active radar clearance.
+constexpr int non_dfs_channel_index(uint8_t channel) {
+    if (channel >= 1 && channel <= 13) return channel - 1;
+    if (channel >= 36 && channel <= 48 && (channel - 36) % 4 == 0) return 13 + (channel - 36) / 4;
+    if (channel >= 149 && channel <= 165 && (channel - 149) % 4 == 0) return 17 + (channel - 149) / 4;
+    return -1;
+}
+
+// IEEE 802.11 global 20 MHz operating class for non-DFS channels; 0 if unsupported or DFS.
 constexpr uint8_t channel_opclass(uint8_t channel) {
-    if (channel >= 1 && channel <= 13) return 81;
-    if (channel == 36 || channel == 40 || channel == 44 || channel == 48) return 115;
-    if (channel == 149 || channel == 153 || channel == 157 || channel == 161 || channel == 165) return 125;
-    return 0;
+    const int idx = non_dfs_channel_index(channel);
+    if (idx < 0) return 0;
+    if (idx < 13) return 81;
+    if (idx < 17) return 115;
+    return 125;
 }
 
 // Frame spans start at the 802.11 frame control field and exclude the FCS.
