@@ -38,14 +38,9 @@ func TestLongHistoryPeerLeavesStatusAndTimeVisible(t *testing.T) {
 	window.MoveTo(ui.Point{X: device.X + device.W/2, Y: device.Y + device.H/2})
 	window.Advance(2 * time.Second)
 	window.syncFrame()
-	// The retained tooltip exposes its label in a text child of the tooltip.
-	nodes := window.Access().Nodes
-	for _, node := range nodes {
-		if node.Parent >= 0 && nodes[node.Parent].Role == ui.RoleTooltip && node.Label == peer {
-			return
-		}
+	if tip, ok := window.AccessByRole(ui.RoleTooltip, peer); !ok || tip.Offscreen {
+		t.Fatal("hovering over the abbreviated device name did not reveal the full name in the tooltip")
 	}
-	t.Fatal("hovering over the abbreviated device name did not reveal the full name in the tooltip")
 }
 
 func TestDiagnosticSeverityTextContrast(t *testing.T) {

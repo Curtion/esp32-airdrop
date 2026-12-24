@@ -96,6 +96,24 @@ func waitUpdateText(t *testing.T, c *session.Controller, u *desktop.Updater, r *
 	}
 }
 
+func waitUpdateRelaunch(t *testing.T, c *session.Controller, u *desktop.Updater, resident *desktop.Resident, tt *windowTester, shell *residentShell) {
+	t.Helper()
+	deadline := time.After(3 * time.Second)
+	for {
+		resident.Sync()
+		tt.syncFrame()
+		if shell.relaunch {
+			return
+		}
+		select {
+		case <-c.Changes():
+		case <-u.Changes():
+		case <-deadline:
+			t.Fatalf("更新完成后未触发重启：quit=%v texts=%v", shell.quit, tt.Texts())
+		}
+	}
+}
+
 func TestValidatePortableExecutable(t *testing.T) {
 	for _, valid := range []string{`C:\Tools\esp32-airdrop.exe`, `D:\Apps\ESP32-AIRDROP.EXE`, "esp32-airdrop.exe"} {
 		if err := desktop.ValidatePortableExecutable(valid); err != nil {
@@ -369,17 +387,7 @@ func TestUpdateButtonDisabledWhileBusyAndGracefullyRelaunchesWhenIdle(t *testing
 		t.Fatal(err)
 	}
 
-	deadline := time.After(3 * time.Second)
-	for !shell.relaunch {
-		resident.Sync()
-		tt.syncFrame()
-		select {
-		case <-c.Changes():
-		case <-u.Changes():
-		case <-deadline:
-			t.Fatalf("更新完成后未触发优雅重启：relaunch=%v quit=%v texts=%v", shell.relaunch, shell.quit, tt.Texts())
-		}
-	}
+	waitUpdateRelaunch(t, c, u, resident, tt, shell)
 	if installs != 1 || shell.quit {
 		t.Fatalf("期望安装一次并调用 Relaunch 而非 Quit：installs=%d quit=%v", installs, shell.quit)
 	}
@@ -469,16 +477,7 @@ func TestTransferStartingMidDownloadDefersRelaunchUntilIdle(t *testing.T) {
 	if err := tt.Click("立即重启"); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.After(3 * time.Second)
-	for !shell.relaunch {
-		resident.Sync()
-		tt.syncFrame()
-		select {
-		case <-c.Changes():
-		case <-deadline:
-			t.Fatal("点击立即重启后未触发重启")
-		}
-	}
+	waitUpdateRelaunch(t, c, u, resident, tt, shell)
 }
 
 func TestFailedInstallShowsRetryBannerAndSucceedsOnRetry(t *testing.T) {
@@ -524,15 +523,5 @@ func TestFailedInstallShowsRetryBannerAndSucceedsOnRetry(t *testing.T) {
 	if err := tt.Click("重试"); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.After(3 * time.Second)
-	for !shell.relaunch {
-		resident.Sync()
-		tt.syncFrame()
-		select {
-		case <-c.Changes():
-		case <-u.Changes():
-		case <-deadline:
-			t.Fatal("重试安装成功后未触发重启")
-		}
-	}
+	waitUpdateRelaunch(t, c, u, resident, tt, shell)
 }
