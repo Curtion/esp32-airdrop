@@ -81,6 +81,11 @@ class ReceiveStallTests(unittest.TestCase):
                         self.assertTrue(aborted.wait(1))
                         self.assertEqual(bridge.next_event(), expected)
                         self.assertIn(expected, port.host_frames)
+                        # The blocked fifth frame and any further queued frames count,
+                        # but the eighth frame exceeds the queue budget.
+                        counts = (2, 4, 6) if exhaust_budget else (2, 4)
+                        self.assertEqual([f for f in port.host_frames if f.type == Type.RECV_CREDIT],
+                                         [Frame(0x27, transfer, struct.pack("<I", n)) for n in counts])
                         self.assertEqual(bridge.ping(42), 42)
                     finally:
                         disk.release.set()

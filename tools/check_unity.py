@@ -10,8 +10,8 @@ from .bridge_session import open_port
 
 
 EXPECTED = {
-    "test_v2_single_byte_resynchronization",
-    "test_v2_payload_limit",
+    "test_v3_single_byte_resynchronization",
+    "test_v3_payload_limit",
     "test_receive_authorization_wire",
     "test_owl_election_order_and_loop_rejection",
     "test_awdl_channel_switch_window",
@@ -49,7 +49,7 @@ def run(device, timeout):
             next_ping = now + 0.75
         for frame in decoder.feed_events(device.read(device.in_waiting or 1)):
             if frame is None:
-                raise RuntimeError("invalid v2 frame in test stream")
+                raise RuntimeError("invalid USB frame in test stream")
             if frame.type == Type.CMD_ACK and frame.id == request_id:
                 raise RuntimeError(f"expected the Unity image, received CMD_ACK {command_ack(frame.payload)}")
             if frame.type == Type.PONG and frame.id == request_id and frame.payload == request.payload:

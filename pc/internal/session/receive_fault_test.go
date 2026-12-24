@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/Curtion/esp32-airdrop/pc/internal/serial"
 	"github.com/Curtion/esp32-airdrop/pc/internal/session"
@@ -20,6 +21,98 @@ func requireEmpty(t *testing.T, dir string) {
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("left files in %q: %v (%v)", dir, entries, err)
 	}
+}
+
+func TestReceiveWindowIgnoresStaleFramesAndResetsAfterAbort(t *testing.T) {
+	cfg, save := t.TempDir(), t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		ports := simulator.New()
+		b := ports.Add(portA, "桥接器")
+		c, stop := runController(t, ports, cfg)
+		defer stop()
+		c.ChangeSaveDir(save)
+		c.SetReceiveMode("auto")
+		synctest.Wait()
+		data := dvzipMembers("a")
+		begin := func() {
+			askReceive(t, b, wire.ReceiveAsk{MAC: [6]byte{1, 2, 3, 4, 5, 6}})
+			wantDecision(t, b, 1)
+			beginFrame(t, b, 1, uint64(len(data)), 0)
+			emitReceive(t, b, wire.RecvData, data[:1])
+		}
+		begin()
+		if err := b.Emit(wire.Frame{Type: wire.RecvData, ID: receiveID + 1, Payload: data[1:2]}); err != nil {
+			t.Fatal(err)
+		}
+		emitReceive(t, b, wire.TransferAbort, []byte{wire.StatusAborted})
+		emitReceive(t, b, wire.RecvData, data[1:2])
+		begin()
+		emitReceive(t, b, wire.RecvData, nil)
+		if f := latestFrame(t, b, wire.TransferAbort); !bytes.Equal(f.Payload, []byte{wire.StatusInvalidArg}) {
+			t.Fatalf("empty data abort = %+v", f)
+		}
+		begin()
+		if count(b, wire.RecvCredit) != 0 {
+			t.Fatal("credit issued for stale or invalid data, or inherited across jobs")
+		}
+		emitReceive(t, b, wire.RecvData, data[1:])
+		if f := latestFrame(t, b, wire.RecvCredit); f.ID != receiveID || !bytes.Equal(f.Payload, []byte{2, 0, 0, 0}) {
+			t.Fatalf("first credit after restart = %+v", f)
+		}
+		emitReceive(t, b, wire.RecvEnd, checksumRequest(data))
+		wantAck(t, b, wire.StatusOK, 1, data)
+	})
+}
+
+type stalledCreditTransport struct{ serial.Transport }
+
+func (p stalledCreditTransport) Open(port serial.Port) (io.ReadWriteCloser, error) {
+	h, err := p.Transport.Open(port)
+	if err != nil {
+		return nil, err
+	}
+	return stalledCreditPort{h, make(chan struct{})}, nil
+}
+
+type stalledCreditPort struct {
+	io.ReadWriteCloser
+	closed chan struct{}
+}
+
+func (h stalledCreditPort) Write(p []byte) (int, error) {
+	if len(p) >= 16 && p[4] == wire.RecvCredit {
+		<-h.closed
+		return 0, io.ErrClosedPipe
+	}
+	return h.ReadWriteCloser.Write(p)
+}
+
+func (h stalledCreditPort) Close() error {
+	close(h.closed)
+	return h.ReadWriteCloser.Close()
+}
+
+func TestReceiveCreditTimeoutReleasesSessionWithoutPublishing(t *testing.T) {
+	cfg, save := t.TempDir(), t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		ports := simulator.New()
+		b := ports.Add(portA, "桥接器")
+		c, stop := runController(t, stalledCreditTransport{ports}, cfg)
+		defer stop()
+		c.ChangeSaveDir(save)
+		synctest.Wait()
+		data := dvzipMembers("a")
+		beginReceive(t, c, b, 1, 0, 0)
+		emitReceive(t, b, wire.RecvData, data[:len(data)-4])
+		emitReceive(t, b, wire.RecvData, data[len(data)-4:])
+		time.Sleep(4 * time.Second)
+		synctest.Wait()
+		requireEmpty(t, save)
+		s := c.Snapshot()
+		if s.Phase != session.Connected || s.TransferBusy() || s.LastOutcome == nil || s.LastOutcome.Status != session.TransferFailed || count(b, wire.RecvAck) != 0 {
+			t.Fatalf("after stalled credit: %+v", s)
+		}
+	})
 }
 
 func TestReceiveFailureRemovesStagingAndEveryPartialMember(t *testing.T) {

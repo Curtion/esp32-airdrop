@@ -54,3 +54,13 @@ func ParseReceiveDecision(p []byte) (bool, error) {
 	}
 	return p[0] == 1, nil
 }
+
+// Keep half the window in flight while cumulative credit travels over USB.
+const (
+	ReceiveWindowFrames = 4
+	ReceiveCreditEvery  = ReceiveWindowFrames / 2
+)
+
+func ReceiveCreditPayload(received uint32) []byte {
+	return binary.LittleEndian.AppendUint32(nil, received)
+}

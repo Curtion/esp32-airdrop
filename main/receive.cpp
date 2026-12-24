@@ -3,6 +3,7 @@
 #include "discovery.hpp"
 #include "identity.hpp"
 #include "receive_protocol.hpp"
+#include "receive_window.hpp"
 #include "tls.hpp"
 #include "usb_transport.hpp"
 
@@ -23,6 +24,7 @@ using Address = std::array<uint8_t, 16>;
 constexpr uint64_t archive_limit = 1ull << 30;
 constexpr int64_t reservation_us = 30'000'000;
 constexpr int64_t ask_timeout_us = 60'000'000;
+constexpr int64_t credit_timeout_us = 15'000'000;
 constexpr int64_t ack_timeout_us = 120'000'000;
 constexpr int64_t tail_flush_us = 50'000;
 enum class Phase {
@@ -44,6 +46,7 @@ struct Slot {
     size_t read{}, write{}, used{};
     std::array<uint8_t, 24> begin{};
     ArchiveDigest digest{};
+    ReceiveWindow window{};
     bool ask_sent{}, began{}, chunked{}, has_pending_ack{};
     std::array<uint8_t, 8> pending_ack{};
 };
@@ -177,6 +180,12 @@ bool pump(bool& wait_flush) {
         const bool flush_tail = slot.phase != Phase::upload ||
                                 (slot.last_append_us && esp_timer_get_time() - slot.last_append_us >= tail_flush_us);
         if (slot.used && (slot.used >= max_payload || flush_tail)) {
+            // Only DATA consumes credit. An empty ring must still publish END
+            // when the host has not yet credited the final frame.
+            if (!slot.window.available()) {
+                if (!slot.deadline) slot.deadline = esp_timer_get_time() + credit_timeout_us;
+                return false;  // Sleep until credit arrives or the watchdog expires the slot.
+            }
             id = slot.id;
             read_pos = slot.read;
             count = std::min({max_payload, slot.used, ring.size() - slot.read});
@@ -202,6 +211,7 @@ bool pump(bool& wait_flush) {
     Guard guard;
     pumping_id = 0;
     if (!wrote) {
+        if (slot.id == id) slot.window.write_failed();
         if (slot.id == id && slot.has_pending_ack && slot.pending_ack[1] != static_cast<uint8_t>(Status::ok)) {
             slot.has_pending_ack = false;
             apply_ack_locked(slot.pending_ack);
@@ -210,6 +220,7 @@ bool pump(bool& wait_flush) {
         return true;
     }
     if (slot.id == id && (slot.phase == Phase::upload || slot.phase == Phase::draining_end)) {
+        slot.window.published();
         slot.digest.append_precomputed(count, chunk_crc);
         slot.read = (slot.read + count) % ring.size();
         slot.used -= count;
@@ -251,7 +262,7 @@ bool append(void* context, std::span<const uint8_t> bytes) {
                     slot.used += count;
                     slot.last_append_us = esp_timer_get_time();
                     bytes = bytes.subspan(count);
-                    if (was_empty || slot.used >= max_payload) xSemaphoreGive(work);
+                    if (!slot.deadline && (was_empty || slot.used >= max_payload)) xSemaphoreGive(work);
                     continue;
                 }
             }
@@ -390,6 +401,15 @@ bool dispatch(Frame frame) {
     }
     if (frame.type == Type::transfer_abort && frame.payload.size() == 1) {
         release(Status::ok);  // The host already knows the terminal reason.
+        return true;
+    }
+    if (frame.type == Type::recv_credit) {
+        if ((slot.phase != Phase::upload && slot.phase != Phase::draining_end) ||
+            !slot.window.credit(frame.payload, pumping_id == slot.id)) return false;
+        if (slot.deadline) {
+            slot.deadline = 0;
+            xSemaphoreGive(work);
+        }
         return true;
     }
     if (frame.type != Type::recv_ack || frame.payload.size() != 8 || frame.payload[0] != 0) return false;

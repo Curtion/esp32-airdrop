@@ -5,7 +5,7 @@ import sys
 import time
 
 from .bridge_cli import describe
-from .bridge_protocol import Frame, MAGIC, PROTOCOL_VERSION, Type, command_ack, decode_peers, encode
+from .bridge_protocol import Frame, MAGIC, PROTOCOL_VERSION, Status, Type, command_ack, decode_peers, encode
 from .bridge_session import BridgeConnection, CommandError, TRUSTED_SERIAL, open_port
 
 
@@ -67,7 +67,7 @@ def verify(port, *, require_ready, ready_timeout, expected_mac):
 
         caps = bridge.probe()
         print(describe(caps), flush=True)
-        check(caps.max_payload == 4096 and caps.max_file_size == 1 << 30, "incorrect v2 limits")
+        check(caps.max_payload == 4096 and caps.max_file_size == 1 << 30, "incorrect USB transfer limits")
         check(caps.firmware and caps.name, "missing firmware version or display name")
         check(caps.mac != bytes(6) and not (caps.mac[0] & 1), "invalid AWDL MAC")
         if expected_mac:
@@ -78,8 +78,8 @@ def verify(port, *, require_ready, ready_timeout, expected_mac):
         bridge.goodbye()
         expect_no_session(bridge)
         check(not bridge.probe().active, "PROBE opened an inactive session")
-        reply = bridge.request(Type.HELLO, bytes([1, 0, 0, 0]))
-        check(reply.type == Type.CMD_ACK and command_ack(reply.payload)[0] == 2,
+        reply = bridge.request(Type.HELLO, bytes([PROTOCOL_VERSION - 1, 0, 0, 0]))
+        check(reply.type == Type.CMD_ACK and command_ack(reply.payload)[0] == Status.UNSUPPORTED_VERSION,
               "expected CMD_ACK(UNSUPPORTED_VERSION)")
 
         bridge.open_session(keepalive=False)

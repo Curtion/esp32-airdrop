@@ -85,9 +85,8 @@ func (r *runtime) decideReceive(request *ReceiveRequest, accept bool) {
 }
 
 func (r *runtime) replyReceive(id uint32, accept bool) bool {
-	deadline := time.AfterFunc(commandTimeout, r.l.close)
-	defer deadline.Stop()
-	if err := r.l.write(wire.Frame{Type: wire.RecvAskReply, ID: id, Payload: wire.ReceiveDecisionPayload(accept)}); err != nil {
+	p := wire.ReceiveDecisionPayload(accept)
+	if err := r.writeReceive(wire.Frame{Type: wire.RecvAskReply, ID: id, Payload: p}); err != nil {
 		r.l.close()
 		return false
 	}

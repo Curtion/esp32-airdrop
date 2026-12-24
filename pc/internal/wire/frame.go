@@ -1,4 +1,4 @@
-// Package wire encodes and decodes the v2 USB protocol in docs/protocol.md.
+// Package wire encodes and decodes the v3 USB protocol in docs/protocol.md.
 package wire
 
 import (
@@ -33,6 +33,7 @@ const (
 	RecvAck       = 0x24
 	RecvAsk       = 0x25
 	RecvAskReply  = 0x26
+	RecvCredit    = 0x27
 	SendStart     = 0x30
 	SendState     = 0x31
 	SendCredit    = 0x32

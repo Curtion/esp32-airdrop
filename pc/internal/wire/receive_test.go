@@ -42,9 +42,15 @@ func TestReceiveAuthorizationPayloads(t *testing.T) {
 			t.Fatalf("decision %v = %x, %v, %v", decision, p, got, err)
 		}
 	}
-	for _, p := range [][]byte{nil, {0, 1}, {2}} {
+	for _, p := range [][]byte{nil, {0, 1}, {2}, {1, 0}, {1, 4}} {
 		if _, err := ParseReceiveDecision(p); err == nil {
 			t.Fatalf("accepted decision %x", p)
 		}
+	}
+}
+
+func TestReceiveCreditPayload(t *testing.T) {
+	if p := ReceiveCreditPayload(0x12345678); RecvCredit != 0x27 || !bytes.Equal(p, []byte{0x78, 0x56, 0x34, 0x12}) {
+		t.Fatalf("credit = %x", p)
 	}
 }

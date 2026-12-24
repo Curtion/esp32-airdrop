@@ -33,6 +33,8 @@ type receiveJob struct {
 	length       uint64
 	expectedSize uint64
 	resolvePeer  bool
+	dataFrames   uint32
+	ended        bool
 	queued       []wire.Frame // owned by the session event loop
 	frames       chan wire.Frame
 	events       chan<- receiveReply
@@ -115,7 +117,7 @@ func (r *runtime) beginReceive(f wire.Frame) {
 }
 
 func (r *runtime) queueReceive(f wire.Frame) {
-	if r.rx == nil || f.ID != r.rx.id {
+	if r.rx == nil || f.ID != r.rx.id || r.rx.ended {
 		return
 	}
 	switch f.Type {
@@ -128,6 +130,7 @@ func (r *runtime) queueReceive(f wire.Frame) {
 		}
 		a.Bytes = size
 	case wire.RecvEnd:
+		r.rx.ended = true
 		r.s.Active.Stage = "保存中"
 	}
 	queued := r.rx.queued
@@ -140,6 +143,28 @@ func (r *runtime) queueReceive(f wire.Frame) {
 	if f.Type != wire.RecvData || r.s.Active.Bytes == uint64(len(f.Payload)) {
 		r.publish(r.s)
 	}
+	if f.Type == wire.RecvData {
+		r.creditReceive()
+	}
+}
+
+// Count accepted wire frames, even when several share one disk batch.
+func (r *runtime) creditReceive() {
+	r.rx.dataFrames++
+	if r.rx.dataFrames%wire.ReceiveCreditEvery != 0 {
+		return
+	}
+	p := wire.ReceiveCreditPayload(r.rx.dataFrames)
+	if err := r.writeReceive(wire.Frame{Type: wire.RecvCredit, ID: r.rx.id, Payload: p}); err != nil {
+		r.stopReceive(wire.StatusNoSession, TransferFailed, "更新接收窗口失败，请重新连接桥接器", false)
+		r.lost()
+	}
+}
+
+func (r *runtime) writeReceive(f wire.Frame) error {
+	deadline := time.AfterFunc(commandTimeout, r.l.close)
+	defer deadline.Stop()
+	return r.l.write(f)
 }
 
 func (r *runtime) transferRate() {
@@ -177,9 +202,7 @@ func (r *runtime) abortID(id uint32, reason byte) {
 	if r.l == nil {
 		return
 	}
-	deadline := time.AfterFunc(commandTimeout, r.l.close)
-	defer deadline.Stop()
-	if err := r.l.write(wire.Frame{Type: wire.TransferAbort, ID: id, Payload: []byte{reason}}); err != nil {
+	if err := r.writeReceive(wire.Frame{Type: wire.TransferAbort, ID: id, Payload: []byte{reason}}); err != nil {
 		r.l.close()
 	}
 }
@@ -215,9 +238,7 @@ func (r *runtime) receiveResult(update receiveReply) {
 		return
 	}
 	f := update.frame
-	deadline := time.AfterFunc(commandTimeout, r.l.close)
-	err := r.l.write(f)
-	deadline.Stop()
+	err := r.writeReceive(f)
 	update.result <- err
 	if err != nil {
 		r.stopReceive(wire.StatusNoSession, TransferFailed, "确认接收失败，请重新连接桥接器", false)

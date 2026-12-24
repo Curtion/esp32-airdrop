@@ -6,7 +6,7 @@ import (
 	"unicode/utf8"
 )
 
-const Version byte = 2
+const Version byte = 3
 
 var (
 	ErrUnsupportedVersion = errors.New("unsupported USB protocol version")

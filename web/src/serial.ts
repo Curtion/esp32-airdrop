@@ -14,22 +14,21 @@ export interface SerialAdapter {
 }
 
 // READY has a fixed header followed by the protocol version and reset reason.
+const protocolVersion = 3
 const readyHeader = [0x00, 0x41, 0x44, 0xff, 0x01, 0, 2, 0, 0, 0, 0, 0]
 
-function hasReady(bytes: Uint8Array) {
+function readyVersion(bytes: Uint8Array): number | undefined {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   for (let i = 0; i + 18 <= bytes.length; i++) {
-    // The flasher can install historical v1 release packages as well as v2.
+    if (!readyHeader.every((value, j) => bytes[i + j] === value)) continue
     const version = bytes[i + 16]
-    if ((version !== 1 && version !== 2) || !readyHeader.every((value, j) => bytes[i + j] === value)) continue
     let crc = 0xffffffff
     for (const byte of [...readyHeader, version, bytes[i + 17]]) {
       crc ^= byte
       for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0)
     }
-    if (view.getUint32(i + 12, true) === (~crc >>> 0)) return true
+    if (view.getUint32(i + 12, true) === (~crc >>> 0)) return version
   }
-  return false
 }
 
 export const webSerial: SerialAdapter = {
@@ -90,7 +89,11 @@ export const webSerial: SerialAdapter = {
           // The port can reappear before the bridge firmware accepts commands.
           const deadline = performance.now() + 5000
           while (performance.now() < deadline) {
-            if (hasReady(transport.peek())) {
+            const version = readyVersion(transport.peek())
+            if (version !== undefined) {
+              if (version !== protocolVersion) {
+                throw new FirmwareError(`固件已写入，但 USB 协议版本不兼容（检测到 v${version}，需要 v${protocolVersion}）。请同时更新上位机和桥接器固件。`)
+              }
               log('桥接器已发送启动就绪事件。\n')
               return
             }

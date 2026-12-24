@@ -12,7 +12,7 @@
 #include <vector>
 
 namespace {
-void test_v2_single_byte_resynchronization() {
+void test_v3_single_byte_resynchronization() {
     using namespace bridge;
     constexpr std::array<uint8_t, 20> ping{
         0,0x41,0x44,0xff,5,0,4,0,0x44,0x33,0x22,0x11,0x3e,0x55,0xcb,0xce,0,0xab,0xcd,0xff};
@@ -43,7 +43,7 @@ void test_v2_single_byte_resynchronization() {
     TEST_ASSERT_EQUAL_UINT(1, received);
 }
 
-void test_v2_payload_limit() {
+void test_v3_payload_limit() {
     using namespace bridge;
     std::vector<uint8_t> bytes(max_frame), payload(max_payload + 1, 0x55);
     TEST_ASSERT_EQUAL_UINT(0, encode_frame({Type::ping, 1, payload}, bytes));
@@ -377,8 +377,8 @@ void test_awdl_channel_switch_window() {
 }  // namespace
 
 void run_protocol_tests() {
-    RUN_TEST(test_v2_single_byte_resynchronization);
-    RUN_TEST(test_v2_payload_limit);
+    RUN_TEST(test_v3_single_byte_resynchronization);
+    RUN_TEST(test_v3_payload_limit);
     RUN_TEST(test_owl_election_order_and_loop_rejection);
     RUN_TEST(test_awdl_channel_switch_window);
     RUN_TEST(test_mdns_compression_boundaries);

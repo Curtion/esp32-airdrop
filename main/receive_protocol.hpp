@@ -14,7 +14,7 @@ constexpr size_t receive_ask_names_offset = 16;
 constexpr size_t max_receive_ask = receive_ask_names_offset +
     bplist::AskMetadata{}.sender_name.size() + bplist::AskMetadata{}.primary_name.size();
 static_assert(bplist::AskMetadata{}.sender_name.size() == 80 + 1 &&
-              bplist::AskMetadata{}.primary_name.size() == 255 + 1, "RECV_ASK v2 name field limits");
+              bplist::AskMetadata{}.primary_name.size() == 255 + 1, "RECV_ASK name field limits");
 
 size_t receive_ask(const std::array<uint8_t, 16>& peer, const bplist::AskMetadata& meta,
                    std::span<uint8_t, max_receive_ask> payload);

@@ -1,4 +1,5 @@
 #include "receive_protocol.hpp"
+#include "receive_window.hpp"
 
 #ifdef NDEBUG
 #undef NDEBUG
@@ -8,7 +9,51 @@
 
 using namespace bridge;
 
+static void test_receive_window() {
+    static_assert(static_cast<uint8_t>(Type::recv_credit) == 0x27);
+    constexpr uint8_t two[]{2,0,0,0}, four[]{4,0,0,0}, six[]{6,0,0,0};
+
+    ReceiveWindow window;
+    for (int i = 0; i < 4; ++i) {
+        assert(window.available());
+        window.published();
+    }
+    assert(!window.available());
+    assert(!window.credit(std::span(two).first<3>()));
+    assert(!window.credit(six) && !window.available());
+
+    // Each cumulative acknowledgement opens exactly two slots, also after
+    // the low-byte rollover. A short frame uses the same slot as a full one.
+    for (uint32_t n = 2; n <= 512; n += 2) {
+        const uint8_t credit[]{uint8_t(n), uint8_t(n >> 8), 0, 0};
+        assert(window.credit(credit) && window.available());
+        window.published();
+        assert(window.available());
+        window.published();
+        assert(!window.credit(credit) && !window.credit(two) && !window.available());
+    }
+
+    // The host sees frame 4 before the writer reacquires the mutex. A failed
+    // enqueue must not unlock two more frames on a later retry.
+    window = {};
+    window.published();
+    window.published();
+    window.published();
+    assert(!window.credit(four) && !window.credit(six, true));
+    assert(window.credit(four, true));
+    assert(!window.credit(four, true));
+    window.write_failed();
+    window.published();
+    assert(!window.available());
+    assert(window.credit(two));
+    window.published();
+    assert(window.credit(six, true));
+    window.published();
+    assert(window.available() && !window.credit(six));
+}
+
 int main() {
+    test_receive_window();
     const std::array<uint8_t,16> peer{0xfe,0x80,0,0,0,0,0,0,0x5c,0xe3,0x91,0xff,0xfe,0xe4,0x4e,0x37};
     const std::array<uint8_t,24> expected{
         0x5e,0xe3,0x91,0xe4,0x4e,0x37,0x02,0x00,
@@ -34,6 +79,8 @@ int main() {
     assert(ask_decision(replies.subspan(1, 1)) == true);
     assert(!ask_decision(replies.last(1)).has_value());
     assert(!ask_decision({}).has_value() && !ask_decision(replies).has_value());
+    const uint8_t extra_window[]{1, 4};
+    assert(!ask_decision(extra_window).has_value());
 
     ArchiveDigest archive;
     const uint8_t part1[]{'1','2','3','4'};

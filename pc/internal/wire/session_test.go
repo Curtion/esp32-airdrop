@@ -7,21 +7,23 @@ import (
 )
 
 func TestHelloHandshake(t *testing.T) {
-	if got := HelloPayload(false); !bytes.Equal(got, []byte{2, 0, 0, 0}) {
+	if got := HelloPayload(false); !bytes.Equal(got, []byte{3, 0, 0, 0}) {
 		t.Fatalf("HELLO(PROBE) = %x", got)
 	}
-	if got := HelloPayload(true); !bytes.Equal(got, []byte{2, 1, 2, 0}) {
+	if got := HelloPayload(true); !bytes.Equal(got, []byte{3, 1, 2, 0}) {
 		t.Fatalf("HELLO(OPEN) = %x", got)
 	}
-	payload := fromHex(t, "02010010000000400000000012bda3dc62a605302e312e3006e6a1a5e68ea5")
+	payload := fromHex(t, "03010010000000400000000012bda3dc62a605302e312e3006e6a1a5e68ea5")
 	got, err := ParseHelloAck(payload)
-	want := Capabilities{Version: 2, Active: true, MaxPayload: 4096, MaxFileSize: 1 << 30, MAC: [6]byte{0x12, 0xbd, 0xa3, 0xdc, 0x62, 0xa6}, Firmware: "0.1.0", Name: "桥接"}
+	want := Capabilities{Version: 3, Active: true, MaxPayload: 4096, MaxFileSize: 1 << 30, MAC: [6]byte{0x12, 0xbd, 0xa3, 0xdc, 0x62, 0xa6}, Firmware: "0.1.0", Name: "桥接"}
 	if err != nil || got != want {
 		t.Fatalf("HELLO_ACK = %+v, %v", got, err)
 	}
-	payload[0] = 1
-	if _, err := ParseHelloAck(payload); !errors.Is(err, ErrUnsupportedVersion) {
-		t.Fatalf("v1 HELLO_ACK error = %v", err)
+	for _, v := range []byte{1, 2, 4} {
+		payload[0] = v
+		if _, err := ParseHelloAck(payload); !errors.Is(err, ErrUnsupportedVersion) {
+			t.Fatalf("v%d HELLO_ACK error = %v", v, err)
+		}
 	}
 }
 
@@ -61,11 +63,13 @@ func TestHeartbeatEcho(t *testing.T) {
 }
 
 func TestBootEvent(t *testing.T) {
-	if reason, err := ParseReady([]byte{2, 9}); reason != 9 || err != nil {
+	if reason, err := ParseReady([]byte{3, 9}); reason != 9 || err != nil {
 		t.Fatalf("READY = %v %v", reason, err)
 	}
-	if _, err := ParseReady([]byte{1, 9}); !errors.Is(err, ErrUnsupportedVersion) {
-		t.Fatalf("v1 READY = %v", err)
+	for _, v := range []byte{1, 2, 4} {
+		if _, err := ParseReady([]byte{v, 9}); !errors.Is(err, ErrUnsupportedVersion) {
+			t.Fatalf("v%d READY = %v", v, err)
+		}
 	}
 	for _, bad := range [][]byte{{1}, {1, 9, 0}} {
 		if _, err := ParseReady(bad); err == nil {

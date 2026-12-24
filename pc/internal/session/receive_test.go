@@ -113,6 +113,9 @@ func TestChunkedReceiveCommitsImmediatelyWithoutEndAndReportsResolvedPeer(t *tes
 		// Remaining bytes complete TRAILER!!! — host must commit proactively without RECV_END.
 		emitReceive(t, b, wire.RecvData, data[7:])
 		wantAck(t, b, wire.StatusOK, 2, data)
+		if count(b, wire.RecvCredit) != 1 {
+			t.Fatal("expected one cumulative credit for two frames")
+		}
 		s := c.Snapshot()
 		if s.LastOutcome == nil || s.LastOutcome.Name != "图片 (1).txt" || s.LastOutcome.FileCount != 2 || s.LastOutcome.Bytes != uint64(len(data)) || s.LastOutcome.Paths[1] != filepath.Join(save, "图片 (2).txt") {
 			t.Fatalf("terminal %+v", s.LastOutcome)
@@ -229,6 +232,20 @@ func TestPausedSpoolResumesSameArchiveWithHeartbeatStatsAndBusy(t *testing.T) {
 		default:
 			t.Fatal("paused spool blocked the USB control stream")
 		}
+		// Credits must count short wire frames even though the paused disk
+		// worker has not consumed any of the coalesced batches.
+		var frames uint32
+		for _, f := range b.Received() {
+			if f.Type == wire.RecvCredit {
+				frames += 2
+				if f.ID != receiveID || !bytes.Equal(f.Payload, wire.ReceiveCreditPayload(frames)) {
+					t.Fatalf("credit for frame %d = %+v", frames, f)
+				}
+			}
+		}
+		if want := uint32((len(data)+998)/999) &^ 1; frames != want {
+			t.Fatalf("credited %d frames with paused disk, want %d", frames, want)
+		}
 		b.SetStats([40]byte{18: 44, 21: 1})
 		c.RefreshStats()
 		c.RefreshPeers(true)
@@ -315,9 +332,13 @@ func TestFullReceiveBacklogKeepsTransferUntilCancelled(t *testing.T) {
 		if s.Active == nil || s.Phase != session.Connected || count(b, wire.TransferAbort) != 0 {
 			t.Fatalf("backpressured receive %+v", s)
 		}
+		credits := count(b, wire.RecvCredit)
+		if credits == 0 || credits >= 1024/2 {
+			t.Fatalf("unexpected credits with full queue: %d", credits)
+		}
 		c.CancelTransfer(s.Active)
 		synctest.Wait()
-		if s = c.Snapshot(); s.Active != nil || s.Phase != session.Connected || count(b, wire.TransferAbort) != 1 {
+		if s = c.Snapshot(); s.Active != nil || s.Phase != session.Connected || count(b, wire.TransferAbort) != 1 || count(b, wire.RecvCredit) != credits {
 			t.Fatalf("cancel with paused disk %+v", s)
 		}
 	})

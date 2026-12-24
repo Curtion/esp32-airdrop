@@ -53,6 +53,60 @@ class ObservedFile(io.BytesIO):
 
 
 class ReceiveTests(unittest.TestCase):
+    def test_receive_credit_counts_queued_frames_before_consumption_and_resets_on_abort(self):
+        port = ReceivePort()
+        with BridgeConnection(port) as bridge:
+            bridge.open_session(keepalive=False)
+            bridge.next_event()
+            for transfer in (0x80000001, 0x80000002):
+                port.approve(bridge, transfer)
+                self.assertEqual(port.host_frames[-1], Frame(0x26, transfer, b"\x01"))
+                short = encode(Frame(Type.RECV_DATA, transfer, b"x"))
+                full = encode(Frame(Type.RECV_DATA, transfer, bytes(4096)))
+                stale = encode(Frame(Type.RECV_DATA, transfer - 1, b"old"))
+                port.responses.put(short + encode(Frame(Type.RECV_BEGIN, transfer, bytes(24))) +
+                                   full + stale + short + short + full + short +
+                                   encode(Frame(Type.RECV_END, transfer, bytes(12))) + short * 2)
+                bridge.ping(2)
+                self.assertEqual([f for f in port.host_frames if f.type == 0x27],
+                                 [Frame(0x27, transfer, struct.pack("<I", n)) for n in (2, 4)])
+                bridge.abort_transfer(transfer, Status.ABORTED)
+                self.assertEqual(bridge.next_event().type, Type.TRANSFER_ABORT)
+                port.host_frames.clear()
+                port.responses.put(short * 2)
+
+    def test_invalid_second_frame_aborts_without_returning_credit(self):
+        port = ReceivePort()
+        transfer = 0x80000001
+        with BridgeConnection(port) as bridge:
+            bridge.open_session(keepalive=False)
+            bridge.next_event()
+            port.approve(bridge, transfer)
+            port.responses.put(encode(Frame(Type.RECV_BEGIN, transfer, bytes(24))) +
+                               encode(Frame(Type.RECV_DATA, transfer, b"a")) +
+                               encode(Frame(Type.RECV_DATA, transfer)))
+            bridge.ping(3)
+            self.assertEqual(bridge.next_event(), Frame(Type.TRANSFER_ABORT, transfer, bytes([Status.INVALID_ARG])))
+            self.assertFalse(any(f.type == 0x27 for f in port.host_frames))
+
+    def test_short_credit_write_fails_the_connection(self):
+        class ShortWrite(ReceivePort):
+            def write(self, data):
+                if data[4] == Type.RECV_CREDIT:
+                    return len(data) - 1
+                return super().write(data)
+
+        port = ShortWrite()
+        transfer = 0x80000001
+        with BridgeConnection(port) as bridge:
+            bridge.open_session(keepalive=False)
+            bridge.next_event()
+            port.approve(bridge, transfer)
+            port.responses.put(encode(Frame(Type.RECV_BEGIN, transfer, bytes(24))) +
+                               encode(Frame(Type.RECV_DATA, transfer, b"x")) * 2)
+            with self.assertRaisesRegex(OSError, "short transfer frame write"):
+                bridge.ping(4)
+
     def test_goodbye_rejects_pending_authorization_before_releasing_the_session(self):
         port = ReceivePort()
         with BridgeConnection(port) as bridge:

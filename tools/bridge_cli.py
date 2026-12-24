@@ -1,4 +1,4 @@
-"""Interactive v2 bridge client. Run python -m tools.bridge_cli [probe | shell]."""
+"""Interactive v3 bridge client. Run python -m tools.bridge_cli [probe | shell]."""
 
 import argparse
 import sys

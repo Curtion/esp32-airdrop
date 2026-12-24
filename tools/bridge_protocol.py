@@ -1,4 +1,4 @@
-"""ESP32-C5 USB v2 wire format (docs/protocol.md)."""
+"""ESP32-C5 USB v3 wire format (docs/protocol.md)."""
 
 import struct
 import zlib
@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 
 MAGIC = b"\x00AD\xff"
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 MAX_PAYLOAD = 4096
 ARCHIVE_LIMIT = 1 << 30
 _PREFIX = struct.Struct("<4sBBHI")
@@ -17,7 +17,8 @@ HEADER_SIZE = _PREFIX.size + _CRC.size
 class ProtocolVersionError(ValueError):
     def __init__(self, version=None):
         actual = "" if version is None else f" {version}"
-        super().__init__(f"unsupported protocol version{actual}, expected {PROTOCOL_VERSION}")
+        super().__init__(f"unsupported protocol version{actual}, expected {PROTOCOL_VERSION}. "
+                         "Update both the host application and the bridge firmware.")
 
 
 class Type(IntEnum):
@@ -40,6 +41,7 @@ class Type(IntEnum):
     RECV_ACK = 0x24
     RECV_ASK = 0x25
     RECV_ASK_REPLY = 0x26
+    RECV_CREDIT = 0x27
     SEND_START = 0x30
     SEND_STATE = 0x31
     SEND_CREDIT = 0x32

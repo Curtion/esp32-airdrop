@@ -41,7 +41,7 @@ func waitSnapshot(t *testing.T, c *session.Controller, matches func(session.Snap
 	}
 }
 
-// Existing streaming fixtures start with an authorized request, as the v2 bridge does.
+// Streaming starts only after authorization.
 func beginReceive(t *testing.T, b *simulator.Bridge, c *session.Controller, id uint32, begin []byte) {
 	t.Helper()
 	emitAsk(t, b, id, wire.ReceiveAsk{

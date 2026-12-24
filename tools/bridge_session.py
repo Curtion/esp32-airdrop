@@ -1,4 +1,4 @@
-"""USB v2 request routing and session lifecycle on an already opened serial port."""
+"""USB v3 request routing and session lifecycle on an already opened serial port."""
 
 import logging
 import struct
@@ -19,6 +19,7 @@ from .bridge_protocol import (
 
 
 SILENCE_SECONDS = 15
+RECEIVE_CREDIT_INTERVAL = 2  # Return credit halfway through the bridge's four-frame window.
 RECEIVE_QUEUE_BYTES = 128 * 1024
 DIRECT_RECEIVE_BYTES = RECEIVE_QUEUE_BYTES // 2
 STORAGE_STALL_SECONDS = 15
@@ -64,6 +65,7 @@ class BridgeConnection:
         self._events = deque()
         self._receive_id = None
         self._receive_phase = None
+        self._receive_frames = 0
         self._send_id = None
         self._send_aborting = False
         self._receive_bytes = 0
@@ -136,9 +138,10 @@ class BridgeConnection:
                         elif frame.type == Type.TRANSFER_ABORT and frame.id == self._receive_id:
                             self._cancel_receive(frame)
                             continue
-                        elif frame.type == Type.RECV_END and (frame.id != self._receive_id or
-                                                              self._receive_phase != "streaming"):
-                            continue
+                        elif frame.type == Type.RECV_END:
+                            if frame.id != self._receive_id or self._receive_phase != "streaming":
+                                continue
+                            self._receive_phase = "ending"
                         if (0 < frame.id < 0x80000000 and frame.type in
                                 (Type.SEND_STATE, Type.SEND_CREDIT, Type.TRANSFER_ABORT)):
                             terminal = (frame.type == Type.SEND_STATE and frame.payload
@@ -189,12 +192,16 @@ class BridgeConnection:
                 return
             size = len(frame.payload)
             self._receive_total += size
+            reason = None
             if not size or self._receive_total > ARCHIVE_LIMIT:
                 reason = Status.INVALID_ARG
             elif self._receive_bytes + self._disk_write_bytes + size > RECEIVE_QUEUE_BYTES - MAX_PAYLOAD:
                 # Reserve one read result. Never stop draining CDC or queue more
                 # payloads when a slow filesystem consumes the write headroom.
                 reason = Status.STORAGE_ERROR
+            if reason is not None:
+                self._cancel_active_receive(reason)
+                kind, payload = Type.TRANSFER_ABORT, bytes([reason])
             else:
                 self._receive_bytes += size
                 if self._receive_spill is None and self._receive_bytes <= DIRECT_RECEIVE_BYTES:
@@ -214,9 +221,12 @@ class BridgeConnection:
                         self._disk_worker = threading.Thread(target=self._spill_loop, name="bridge-spill", daemon=True)
                         self._disk_worker.start()
                 self._changed.notify_all()
-                return
-            self._cancel_active_receive(reason)
-        self._write_transfer(Type.TRANSFER_ABORT, frame.id, bytes([reason]))
+                self._receive_frames += 1
+                if self._receive_frames % RECEIVE_CREDIT_INTERVAL:
+                    return
+                kind, payload = Type.RECV_CREDIT, struct.pack("<I", self._receive_frames)
+        # Return credit on enqueue, without waiting for disk or holding the session lock during USB I/O.
+        self._write_transfer(kind, frame.id, payload)
 
     def _spill_loop(self):
         # Exactly one file owner per connection. A stuck filesystem call never
@@ -299,6 +309,7 @@ class BridgeConnection:
         self._receive_phase = None
         self._events = deque(event for event in self._events if event.id != transfer_id)
         self._receive_bytes = self._receive_total = 0
+        self._receive_frames = 0
         if self._receive_spill is not None:
             self._receive_spill.pending.clear()
             self._receive_spill.ready = None
@@ -406,14 +417,15 @@ class BridgeConnection:
     def check_receive_active(self, transfer_id):
         with self._changed:
             self._check_link()
-            if not self._owns_session or self._receive_id != transfer_id or self._receive_phase != "streaming":
+            if (not self._owns_session or self._receive_id != transfer_id
+                    or self._receive_phase not in ("streaming", "ending")):
                 raise ConnectionAbortedError("receive transfer is no longer active")
 
     def _expect(self, kind, payload, expected, timeout):
         reply = self.request(kind, payload, timeout=timeout)
         if reply.type == Type.CMD_ACK:
             status, detail = command_ack(reply.payload)
-            if kind == Type.HELLO and status == Status.UNSUPPORTED_VERSION:
+            if status == Status.UNSUPPORTED_VERSION:
                 raise ProtocolVersionError()
             if status:
                 raise CommandError(status, detail)
@@ -491,6 +503,8 @@ class BridgeConnection:
         with self._write_lock:
             with self._changed:
                 self._check_link()
+                if kind == Type.RECV_CREDIT and (self._receive_id != transfer_id or self._receive_phase != "streaming"):
+                    return  # Cancelled or acknowledged while waiting for the write lock.
                 if kind == Type.RECV_ACK:
                     self.check_receive_active(transfer_id)
                 if kind == Type.RECV_ASK_REPLY:

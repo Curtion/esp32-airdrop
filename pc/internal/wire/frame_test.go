@@ -29,7 +29,7 @@ func TestEncodeFrame(t *testing.T) {
 }
 
 func TestDecodeSplitUSBReads(t *testing.T) {
-	ready := fromHex(t, "004144ff0100020000000000a998f37e0209")
+	ready := fromHex(t, "004144ff0100020000000000e8a9e8670309")
 	ping := fromHex(t, "004144ff0500040022334401693777c5c4b3a291")
 	stream := append([]byte("ESP-ROM\r\n\x00A"), ready...)
 	stream = append(stream, ping...)
@@ -40,7 +40,7 @@ func TestDecodeSplitUSBReads(t *testing.T) {
 			t.Fatalf("split %d yielded %v and %d errors", split, events, d.CRCErrors())
 		}
 		a, b := events[0], events[1]
-		if a.Err != nil || a.Frame.Type != Ready || a.Frame.ID != 0 || !bytes.Equal(a.Frame.Payload, []byte{2, 9}) ||
+		if a.Err != nil || a.Frame.Type != Ready || a.Frame.ID != 0 || !bytes.Equal(a.Frame.Payload, []byte{3, 9}) ||
 			b.Err != nil || b.Frame.Type != Ping || b.Frame.ID != 0x01443322 || !bytes.Equal(b.Frame.Payload, []byte{0xc4, 0xb3, 0xa2, 0x91}) {
 			t.Fatalf("split %d yielded %+v", split, events)
 		}
@@ -48,7 +48,7 @@ func TestDecodeSplitUSBReads(t *testing.T) {
 }
 
 func TestDecodeResumesOneByteAfterEachBadMagic(t *testing.T) {
-	ready := fromHex(t, "004144ff0100020000000000a998f37e0209")
+	ready := fromHex(t, "004144ff0100020000000000e8a9e8670309")
 	// A real READY begins five bytes into the oversized candidate header.
 	stream := append(fromHex(t, "004144ff23"), ready...)
 	// Here the real READY is inside the payload of a candidate with a bad CRC.
@@ -60,7 +60,7 @@ func TestDecodeResumesOneByteAfterEachBadMagic(t *testing.T) {
 		t.Fatalf("got %v, bad frame count %d", events, d.CRCErrors())
 	}
 	for i := 0; i < 4; i += 2 {
-		if events[i].Err == nil || events[i+1].Err != nil || events[i+1].Frame.Type != Ready || !bytes.Equal(events[i+1].Frame.Payload, []byte{2, 9}) {
+		if events[i].Err == nil || events[i+1].Err != nil || events[i+1].Frame.Type != Ready || !bytes.Equal(events[i+1].Frame.Payload, []byte{3, 9}) {
 			t.Fatalf("bad frames and recovered frames out of order: %v", events)
 		}
 	}

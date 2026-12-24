@@ -41,7 +41,7 @@ func TestOnlyBridgeOpensAtWarnAndReportsHardware(t *testing.T) {
 				handshakes = append(handshakes, f.Payload)
 			}
 		}
-		if !reflect.DeepEqual(handshakes, [][]byte{{2, 0, 0, 0}, {2, 1, 2, 0}}) {
+		if !reflect.DeepEqual(handshakes, [][]byte{{3, 0, 0, 0}, {3, 1, 2, 0}}) {
 			t.Fatalf("handshake payloads = %v", handshakes)
 		}
 		s := c.Snapshot()
@@ -147,13 +147,13 @@ func TestOccupiedAndIncompatiblePortsHaveDistinctRecovery(t *testing.T) {
 			t.Fatalf("occupied port = %+v", s)
 		}
 		b.SetBusy(false)
-		b.SetVersion(1)
+		b.SetVersion(2)
 		c.Connect()
 		synctest.Wait()
 		if s := c.Snapshot(); s.Phase != session.Incompatible || s.Port != portA {
 			t.Fatalf("incompatible port = %+v", s)
 		}
-		b.SetVersion(2)
+		b.SetVersion(wire.Version)
 		time.Sleep(10 * time.Second)
 		if count(b, wire.Hello) != 1 {
 			t.Fatal("incompatible bridge was automatically reprobed")
@@ -207,7 +207,7 @@ func TestRebootSessionLossAndUnplugAutomaticallyReopen(t *testing.T) {
 		c, stop := runController(t, ports, dir)
 		defer stop()
 		for i, event := range []wire.Frame{
-			{Type: wire.Ready, Payload: []byte{2, 3}},
+			{Type: wire.Ready, Payload: []byte{wire.Version, 3}},
 			{Type: wire.CmdAck, ID: 7, Payload: []byte{4, 0}},
 		} {
 			if err := b.Emit(event); err != nil {
@@ -239,7 +239,7 @@ func TestCorruptSerialInputDoesNotInterruptSession(t *testing.T) {
 		b := ports.Add(portA, "实验桥接器")
 		c, stop := runController(t, ports, dir)
 		defer stop()
-		bad, err := wire.Encode(wire.Frame{Type: wire.Ready, Payload: []byte{2, 0}})
+		bad, err := wire.Encode(wire.Frame{Type: wire.Ready, Payload: []byte{wire.Version, 0}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -356,7 +356,7 @@ func TestBadUSBFramesLogHostWarningsDuringProbeOpenAndIdle(t *testing.T) {
 		b := ports.Add(portA, "桥接器")
 		c, stop := runController(t, noisyTransport{ports}, cfg)
 		defer stop()
-		broken, err := wire.Encode(wire.Frame{Type: wire.Ready, Payload: []byte{2, 0}})
+		broken, err := wire.Encode(wire.Frame{Type: wire.Ready, Payload: []byte{wire.Version, 0}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -377,20 +377,42 @@ func TestBadUSBFramesLogHostWarningsDuringProbeOpenAndIdle(t *testing.T) {
 	})
 }
 
-func TestProbeRecognizesLegacyBootBeforeHelloReply(t *testing.T) {
-	dir := t.TempDir()
-	synctest.Test(t, func(t *testing.T) {
-		ports := simulator.New()
-		b := ports.Add(portA, "旧桥接器")
-		b.SetSilent(true)
-		c, stop := runController(t, ports, dir)
-		defer stop()
-		if err := b.Emit(wire.Frame{Type: wire.Ready, Payload: []byte{1, 0}}); err != nil {
-			t.Fatal(err)
-		}
-		synctest.Wait()
-		if s := c.Snapshot(); s.Phase != session.Incompatible || !strings.Contains(s.Message, "更新") {
-			t.Fatalf("legacy READY = %+v", s)
-		}
-	})
+func TestVersionMismatchStopsProbeOrActiveSession(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		probe bool
+		frame wire.Frame
+	}{
+		{"boot during probe", true, wire.Frame{Type: wire.Ready, Payload: []byte{2, 0}}},
+		{"probe reply", true, wire.Frame{Type: wire.HelloAck, Payload: append([]byte{2}, make([]byte, 19)...)}},
+		{"reboot", false, wire.Frame{Type: wire.Ready, Payload: []byte{2, 0}}},
+		{"command rejection", false, wire.Frame{Type: wire.CmdAck, Payload: []byte{wire.StatusUnsupportedVersion, 0}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				ports := simulator.New()
+				b := ports.Add(portA, "桥接器")
+				b.SetSilent(tc.probe)
+				c, stop := runController(t, ports, dir)
+				defer stop()
+				f := tc.frame
+				switch f.Type {
+				case wire.HelloAck:
+					f.ID = latestFrame(t, b, wire.Hello).ID
+				case wire.CmdAck:
+					c.RefreshPeers(true)
+					synctest.Wait()
+					f.ID = latestFrame(t, b, wire.RefreshPeers).ID
+				}
+				if err := b.Emit(f); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if s := c.Snapshot(); s.Phase != session.Incompatible || s.Port != portA || !strings.Contains(s.Message, "同时更新上位机和桥接器固件") {
+					t.Fatalf("version mismatch = %+v", s)
+				}
+			})
+		})
+	}
 }

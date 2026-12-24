@@ -440,13 +440,20 @@ func (r *runtime) failure(p serial.Port, err error) {
 	r.s.Port = p
 	switch {
 	case errors.Is(err, wire.ErrUnsupportedVersion):
-		r.s.Phase, r.s.Message = Incompatible, "协议版本不兼容，请更新桥接器固件或上位机"
+		r.s.Phase, r.s.Message = Incompatible, "协议版本不兼容，请同时更新上位机和桥接器固件"
 	case errors.Is(err, fs.ErrPermission):
 		r.s.Phase, r.s.Message = Busy, "端口 "+p.Name+" 正被其他程序占用，释放后点击重试"
 	default:
 		r.s.Phase, r.s.Message = Failed, "未能打开桥接器会话，请重试"
 	}
 	r.publish(r.s)
+}
+
+func (r *runtime) incompatible() {
+	p := r.s.Port
+	r.stopWork()
+	r.release(false)
+	r.failure(p, wire.ErrUnsupportedVersion)
 }
 
 func (r *runtime) receive(e wire.Event) {
@@ -515,10 +522,7 @@ func (r *runtime) receive(e wire.Event) {
 		}
 		_, err := wire.ParseReady(f.Payload)
 		if errors.Is(err, wire.ErrUnsupportedVersion) {
-			p := r.s.Port
-			r.stopWork()
-			r.release(false)
-			r.failure(p, err)
+			r.incompatible()
 		} else if err == nil {
 			r.lost()
 		}
@@ -528,7 +532,11 @@ func (r *runtime) receive(e wire.Event) {
 		if err != nil || f.ID == 0 {
 			return
 		}
-		if status == wire.StatusNoSession {
+		switch status {
+		case wire.StatusUnsupportedVersion:
+			r.incompatible()
+			return
+		case wire.StatusNoSession:
 			r.lost()
 			return
 		}

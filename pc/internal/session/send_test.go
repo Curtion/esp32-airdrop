@@ -165,7 +165,7 @@ func TestSendStopsOnSessionAndProtocolFaults(t *testing.T) {
 				case "unplug":
 					ports.Remove(portA)
 				case "reboot":
-					emitSend(t, b, 0, wire.Ready, []byte{2, 0})
+					emitSend(t, b, 0, wire.Ready, []byte{wire.Version, 0})
 				case "session expired":
 					emitSend(t, b, id, wire.CmdAck, []byte{wire.StatusNoSession, 0})
 				case "manual disconnect":

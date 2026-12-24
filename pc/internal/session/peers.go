@@ -241,7 +241,7 @@ func refreshError(status byte, detail string) string {
 		msg = "桥接器正在传输文件，请在传输结束后刷新。"
 	case wire.StatusTimeout:
 		msg = "刷新附近苹果设备超时，请重试。"
-	case wire.StatusUnknownType, wire.StatusUnsupportedVersion:
+	case wire.StatusUnknownType:
 		msg = "桥接器不支持刷新命令，请核对固件版本。"
 	case wire.StatusInvalidArg:
 		msg = "桥接器拒绝刷新参数，请核对固件版本。"

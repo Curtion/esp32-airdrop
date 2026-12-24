@@ -72,12 +72,13 @@ class WireProtocolTests(unittest.TestCase):
 
     def test_hello_ack_reads_little_endian_limits_mac_and_utf8_lengths(self):
         from tools.bridge_protocol import Capabilities
-        fields = bytes.fromhex("02010010000000400000000012bda3dc62a6")
+        fields = bytes.fromhex("03010010000000400000000012bda3dc62a6")
         payload = fields + b"\x050.1.0\x06" + "桥接".encode()
         caps = Capabilities.decode(payload)
-        self.assertEqual(caps.version, 2)
-        with self.assertRaisesRegex(ValueError, "version 1"):
-            Capabilities.decode(b"\x01" + payload[1:])
+        self.assertEqual(caps.version, 3)
+        for version in (1, 2, 4):
+            with self.assertRaisesRegex(ValueError, f"version {version}.*expected 3.*Update both.*host.*firmware"):
+                Capabilities.decode(bytes([version]) + payload[1:])
         self.assertEqual((caps.active, caps.max_payload, caps.max_file_size),
                          (True, 4096, 1 << 30))
         self.assertEqual((caps.mac.hex(":"), caps.firmware, caps.name),
@@ -88,7 +89,9 @@ class WireProtocolTests(unittest.TestCase):
 
 
 class MemoryCdc:
-    """In-memory peer at the OS serial boundary, with deterministic v2 replies."""
+    """In-memory peer at the OS serial boundary, with deterministic v3 replies."""
+
+    version = 3
 
     def __init__(self):
         self.responses = queue.Queue()
@@ -108,12 +111,12 @@ class MemoryCdc:
         if flags != 0 or len(payload) != size:
             raise ValueError("invalid host frame")
         if kind == 2:
-            if payload[0] != 2:
+            if payload[0] != self.version:
                 self.responses.put(encode(Frame(7, req_id, b"\x02\0")))
                 return len(data)
             if payload[1] == 1:
                 self.active = True
-            fields = bytes([2, int(self.active)]) + bytes.fromhex("0010000000400000000012bda3dc62a6")
+            fields = bytes([self.version, int(self.active)]) + bytes.fromhex("0010000000400000000012bda3dc62a6")
             response = encode(Frame(3, req_id, fields + b"\x031.0\x02C5"))
             if payload[1] == 1:
                 response += encode(Frame(17, 0, b"\0"))
@@ -144,13 +147,30 @@ class MemoryCdc:
 
 
 class SessionTests(unittest.TestCase):
+    def test_version_rejection_after_open_prompts_for_both_updates(self):
+        from tools.bridge_protocol import ProtocolVersionError, Status, Type
+        from tools.bridge_session import BridgeConnection
+
+        class RejectPing(MemoryCdc):
+            def write(self, data):
+                if data[4] != Type.PING:
+                    return super().write(data)
+                req_id = struct.unpack_from("<I", data, 8)[0]
+                self.responses.put(encode(Frame(Type.CMD_ACK, req_id, bytes([Status.UNSUPPORTED_VERSION, 0]))))
+                return len(data)
+
+        with BridgeConnection(RejectPing()) as bridge:
+            bridge.open_session(keepalive=False)
+            with self.assertRaisesRegex(ProtocolVersionError, "Update both.*host.*firmware"):
+                bridge.ping(1)
+
     def test_a_legacy_ready_reports_the_required_protocol_version(self):
         from tools.bridge_session import BridgeConnection
 
         port = MemoryCdc()
         with BridgeConnection(port) as bridge:
-            port.responses.put(encode(Frame(1, 0, b"\x01\x01")))
-            with self.assertRaisesRegex(ValueError, "version 1.*2"):
+            port.responses.put(encode(Frame(1, 0, b"\x02\x01")))
+            with self.assertRaisesRegex(ValueError, "version 2.*expected 3.*Update both.*host.*firmware"):
                 bridge.next_event()
 
     def test_change_log_level_and_read_health_over_the_session(self):
@@ -205,18 +225,15 @@ class DiscoveryTests(unittest.TestCase):
         from tools.bridge_session import TRUSTED_SERIAL, probe_bridges
 
         class LegacyCdc(MemoryCdc):
+            version = 2
+
             def open(self):
                 pass
-
-            def write(self, data):
-                request, = FrameDecoder().feed(data)
-                self.responses.put(encode(Frame(7, request.id, b"\x02\0")))
-                return len(data)
 
         port = SimpleNamespace(device="COM9", vid=0x303a, pid=0x1001, serial_number=TRUSTED_SERIAL)
         with patch("serial.tools.list_ports.comports", return_value=[port]), \
              patch("serial.Serial", return_value=LegacyCdc()), \
-             self.assertRaisesRegex(ValueError, "unsupported protocol version.*2"):
+             self.assertRaisesRegex(ValueError, "unsupported protocol version.*expected 3.*Update both.*host.*firmware"):
             probe_bridges()
 
     def test_only_allowed_usb_serials_are_opened_in_parallel_with_lines_deasserted(self):
@@ -250,6 +267,29 @@ class DiscoveryTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
+    def test_shell_and_probe_tell_users_to_update_both_ends_without_retrying_v2(self):
+        import contextlib
+        import io
+        from tools.bridge_cli import main
+
+        descriptor = SimpleNamespace(device="COM9", vid=0x303a, pid=0x1001,
+                                     serial_number="10:BD:A3:DC:62:FC")
+        for command in ("probe", "shell"):
+            port = MemoryCdc()
+            port.version = 2
+            port.open = lambda: None
+            error = io.StringIO()
+            with self.subTest(command=command), patch("serial.tools.list_ports.comports", return_value=[descriptor]), \
+                 patch("serial.Serial", return_value=port), patch.object(port, "write", wraps=port.write) as write, \
+                 patch("builtins.input", side_effect=AssertionError("unexpected interactive shell")), \
+                 contextlib.redirect_stderr(error):
+                self.assertEqual(main([command, "--port", "COM9"]), 1)
+                self.assertRegex(error.getvalue(), "expected 3.*Update both.*host.*firmware")
+                write.assert_called_once()
+                self.assertEqual(write.call_args.args[0][16], 3)
+                self.assertFalse(port.active)
+                self.assertTrue(port.closed)
+
     def test_shell_reports_the_ask_and_sends_the_selected_decision(self):
         import contextlib
         import io
